@@ -1,0 +1,42 @@
+#!/bin/bash
+#SBATCH --job-name=esmfold-v100-validation
+#SBATCH --partition=gpu
+#SBATCH --gpus=4
+#SBATCH --cpus-per-task=16
+#SBATCH --mem=200G
+#SBATCH --time=02:00:00
+#SBATCH --account=YOUR_EXPANSE_PROJECT
+#SBATCH --output=esmfold-validation-%j.out
+#SBATCH --error=esmfold-validation-%j.err
+
+set -euo pipefail
+
+# Expanse exposes the GPU software/module path through `gpu`. The site guide
+# recommends resetting inherited modules and loading `slurm` in batch jobs.
+# Do not hard-code a CUDA version here; inspect `module spider cuda` if the
+# installed PyTorch build needs a matching site CUDA runtime.
+source /etc/profile.d/modules.sh
+module purge
+module load gpu
+module load slurm
+
+# Adjust these two paths for the account and environment on Expanse.
+PROJECT_DIR="${PROJECT_DIR:-$PWD}"
+ENV_NAME="${ENV_NAME:-protein_scramble}"
+MODEL_CACHE="${MODEL_CACHE:-$HOME/.cache/huggingface}"
+
+cd "$PROJECT_DIR"
+mkdir -p "$MODEL_CACHE"
+
+echo "Host: $(hostname)"
+echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-unset}"
+nvidia-smi --query-gpu=index,name,memory.total --format=csv,noheader
+
+micromamba run -n "$ENV_NAME" python scripts/validate_esmfold.py \
+    --devices auto \
+    --max-tokens 512 \
+    --num-recycles 1 \
+    --chunk-size 64 \
+    --precision float16 \
+    --cache-dir "$MODEL_CACHE" \
+    --output "esmfold-validation-${SLURM_JOB_ID}.json"

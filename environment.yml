@@ -1,0 +1,24 @@
+name: protein_scramble
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - pip
+  - pip:
+      # The PyPI build supplies the CUDA runtime dependencies used by the
+      # validation job. If Expanse provides a site-supported PyTorch module,
+      # omit this line and install that module before the project extras.
+      - "torch>=2.1"
+      - "transformers>=4.35"
+      - "accelerate>=0.20"
+      - "sphinx>=7"
+      - "furo>=2024.1.29"
+      - "sphinx-autodoc-typehints>=2"
+      - "myst-parser>=3"
+      - "sphinx-copybutton>=0.5"
+      - "zarr>=2.16"
+      - "pandas>=2"
+      - "pyarrow>=14"
+      - "pydssp>=0.9"
+      - "pytest>=8"
+      - "-e ."

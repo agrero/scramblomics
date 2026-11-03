@@ -1,0 +1,52 @@
+# Python caches and test/build output
+__pycache__/
+*.py[cod]
+*.so
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+build/
+dist/
+
+# Virtual environments and local tooling
+.venv/
+venv/
+.env
+.env.*
+.vscode/
+.mypy_cache/
+.ruff_cache/
+
+# Sphinx output
+docs/_build/
+
+# Model and Hugging Face caches
+.cache/
+.huggingface/
+transformers_cache/
+
+# Generated validation reports and job logs
+esmfold-validation-*.json
+esmfold-validation-*.out
+esmfold-validation-*.err
+
+# Large generated structures and analysis data
+*_seq_umap_tests/
+**/*.parquet
+**/*.zarr/
+**/*.h5
+**/*.hdf5
+**/*.pdb
+**/*.cif
+
+# Notebook and editor artifacts
+*.ipynb
+*.swp
+*.swo
+.DS_Store
+
+# Temporary files
+*.tmp
+*.bak
+*~
