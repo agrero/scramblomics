@@ -63,6 +63,3 @@ Pipeline modules
 
 .. automodule:: protein_scramble.fixture_pipeline
    :members:
-
-.. automodule:: protein_scramble.legacy_comparison
-   :members:
