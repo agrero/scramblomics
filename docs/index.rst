@@ -14,6 +14,7 @@ reproducible analysis.
    architecture
    sequence_operations
    prediction
+   hpc_coordination_probe
    storage
    secondary_structure
    motifs
