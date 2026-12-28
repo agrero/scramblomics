@@ -50,3 +50,7 @@ esmfold-validation-*.err
 *.tmp
 *.bak
 *~
+
+# HPC OUT and ERR 
+errors/
+outs/

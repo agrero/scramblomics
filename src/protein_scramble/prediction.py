@@ -8,6 +8,11 @@ from typing import Callable, Mapping, Protocol
 from .errors import ProcessingError
 from .models import PredictionManifestEntry, PredictionStatus, SequenceRecord, StructureRecord
 
+# DEBUG
+import sys
+import os
+import traceback
+
 
 @dataclass(frozen=True, slots=True)
 class PredictionBatch:
@@ -60,6 +65,21 @@ def load_esmfold_model(settings: ESMFoldSettings, *, device: str) -> tuple[objec
         raise RuntimeError("ESMFold loading requires torch and transformers") from exc
     tokenizer = AutoTokenizer.from_pretrained(settings.model_name, cache_dir=settings.cache_dir)
     model = EsmForProteinFolding.from_pretrained(settings.model_name, cache_dir=settings.cache_dir)
+    
+    # DEBUG 
+    print(
+            f"DEBUG model device={device!r}, "
+            f"type={type(device).__name__}, "
+            f"CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES')!r}",
+            file=sys.stderr,
+            flush=True,
+    )
+    
+    device = torch.device(
+        f"cuda:{device}" if str(device).isdigit() else device        
+    )
+    print(f"DEBUG normalized device={device!r}", file=sys.stderr, flush=True)
+
     model.eval().to(device)
     if settings.chunk_size is not None and hasattr(model, "set_chunk_size"):
         model.set_chunk_size(settings.chunk_size)
@@ -153,12 +173,22 @@ class PredictionWorker:
         started = perf_counter()
         try:
             structures = self.predictor.predict_batch(records, self.device)
-        except RuntimeError as exc:
-            if "out of memory" in str(exc).lower() and len(records) > 1:
+        except Exception as exc:
+                        
+            if (
+                isinstance(exc, RuntimeError)
+                and "out of memory" in str(exc).lower()
+                and len(records) > 1
+            ):
                 midpoint = len(records) // 2
                 self._predict_batch(records[:midpoint], results)
                 self._predict_batch(records[midpoint:], results)
                 return
+
+            traceback_text = traceback.format_exc()
+            print(traceback_text, file=sys.stderr, flush=True)
+            error_message = f"{exc}\n{traceback_text}"
+            
             for record in records:
                 results[record.sequence_id] = PredictionManifestEntry(
                     record.sequence_id,
@@ -290,10 +320,10 @@ def _structures_from_esmfold_output(
         coordinates = tuple(tuple(float(value) for value in row) for row in ca.detach().cpu().numpy())
         confidence = ()
         if plddt is not None:
-            values = plddt[index]
-            values = values.detach().cpu().numpy() if hasattr(values, "detach") else values
-            values = values[:length]
-            confidence = tuple(float(value * 100 if value <= 1 else value) for value in values)
+            ca_scores = plddt[index, :length, 1].detach().float().cpu()
+            scale = 100.0 if ca_scores.max().item() <= 1.0 else 1.0
+            confidence = tuple((ca_scores * scale).tolist())
+            
         score = None
         if ptm is not None:
             value = ptm[index] if getattr(ptm, "ndim", 0) else ptm

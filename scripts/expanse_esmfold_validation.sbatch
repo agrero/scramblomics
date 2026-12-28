@@ -1,13 +1,17 @@
 #!/bin/bash
 #SBATCH --job-name=esmfold-v100-validation
 #SBATCH --partition=gpu
-#SBATCH --gpus=4
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --gpus=v100:4
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=200G
-#SBATCH --time=02:00:00
-#SBATCH --account=YOUR_EXPANSE_PROJECT
+#SBATCH --time=01:00:00
+#SBATCH --account=utk154
 #SBATCH --output=esmfold-validation-%j.out
 #SBATCH --error=esmfold-validation-%j.err
+#SBATCH --mail-user=aguerre4@vols.utk.edu
+#SBATCH --mail-type=BEGIN,END
 
 set -euo pipefail
 
@@ -20,9 +24,11 @@ module purge
 module load gpu
 module load slurm
 
+eval "$(micromamba shell hook --shell bash)"
+micromamba activate scramblomics 
+
 # Adjust these two paths for the account and environment on Expanse.
 PROJECT_DIR="${PROJECT_DIR:-$PWD}"
-ENV_NAME="${ENV_NAME:-protein_scramble}"
 MODEL_CACHE="${MODEL_CACHE:-$HOME/.cache/huggingface}"
 
 cd "$PROJECT_DIR"
@@ -32,11 +38,11 @@ echo "Host: $(hostname)"
 echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-unset}"
 nvidia-smi --query-gpu=index,name,memory.total --format=csv,noheader
 
-micromamba run -n "$ENV_NAME" python scripts/validate_esmfold.py \
+python -u scripts/validate_esmfold.py \
     --devices auto \
     --max-tokens 512 \
     --num-recycles 1 \
     --chunk-size 64 \
-    --precision float16 \
+    --precision float32 \
     --cache-dir "$MODEL_CACHE" \
     --output "esmfold-validation-${SLURM_JOB_ID}.json"
