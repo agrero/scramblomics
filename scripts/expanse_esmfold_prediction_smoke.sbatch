@@ -1,7 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=esmfold-runner-smoke
 #SBATCH --partition=gpu-debug
-#SBATCH --constraint="lustre"
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=4
@@ -22,17 +21,13 @@ INPUT_PATH="$RUN_ROOT/inputs/smoke.fasta"
 
 cd "$PROJECT_DIR"
 mkdir -p "$BASE_RUN_ROOT" "$MODEL_CACHE"
-require_lustre_path() {
+report_path_filesystem() {
   local path="$1" label="$2" fs_type
   fs_type="$(stat -f -c '%T' -- "$path")"
-  if [[ "$fs_type" != "lustre" ]]; then
-    echo "$label must be on Lustre (found $fs_type): $path" >&2
-    exit 2
-  fi
   echo "$label filesystem: $fs_type ($path)"
 }
 
-require_lustre_path "$BASE_RUN_ROOT" "Smoke run root"
+report_path_filesystem "$BASE_RUN_ROOT" "Smoke run root"
 mkdir -p "$(dirname "$INPUT_PATH")"
 cat > "$INPUT_PATH" <<'FASTA'
 >phase10-smoke-a

@@ -50,10 +50,14 @@ Implemented before this phase:
 
 - Avoid requiring a database service. Start with files under one configurable
   shared run root. Expanse examples use the project Lustre layout
-  `/expanse/lustre/projects/<slurm-account>/<user>/...` after confirming
-  write access; `/data` is not available to this user and must not be assumed.
-  The development machine is not Expanse, so implementation and tests accept
-  an explicit root path.
+  `/expanse/lustre/projects/<slurm-account>/<user>/...` when that path is
+  confirmed writable. Lustre is not required by the software: the selected
+  path must be shared by the participating jobs and have suitable capacity.
+  Expanse home is NFS and documented as a 100 GB source-code filesystem, so it
+  can serve small coordination checks but is not the planned production
+  structure store. `/data` is not available to this user and must not be
+  assumed. The development machine is not Expanse, so implementation and tests
+  accept an explicit root path.
 - There are approximately 3.8 million input sequences. A job can run for up
   to 48 hours. Read the Slurm deadline and reserve time for orderly output
   publication, ledger reconciliation, and shutdown.
@@ -328,17 +332,19 @@ output and the Slurm job IDs in this plan after the SDSC run.
    .. code-block:: console
 
       PROJECT_ROOT="/expanse/lustre/projects/utk154/$USER"
-      INPUT_PATH="$PROJECT_ROOT/sequences.parquet" sbatch scripts/expanse_sequence_profile.sbatch
+      INPUT_PATH="$PROJECT_ROOT/sequences.parquet" sbatch --constraint=lustre scripts/expanse_sequence_profile.sbatch
 
-   The CPU-only wrapper uses Expanse's single-node ``shared`` partition and
-   writes JSON to ``sequence-profile-<job-id>.out`` in the submit directory.
+   The CPU-only wrapper uses Expanse's ``debug`` partition with a 30-minute
+   limit and writes JSON to ``sequence-profile-<job-id>.out`` in the submit
+   directory. For an input on a non-Lustre shared filesystem, omit
+   ``--constraint=lustre``; the wrapper logs the detected filesystem type.
    Save the fields ``sequence_count``, ``total_residues``, min/max/mean,
    p50/p90/p95/p99 lengths, and ``sequences_longer_than_batch_budget``. The
    long sequences are not truncated. Also record the configured run-root path,
    available project quota, and the source of that quota value. From the
-   shared filesystem, capture the user's Lustre quota. If the project group
-   has a quota, capture that too. Submit the quota wrapper against the existing
-   project root; it writes the filesystem type and byte/inode output to its
+   Lustre filesystem, capture the user's Lustre quota. If the project group
+   has a quota, capture that too. Submit the Lustre-only quota wrapper against
+   the existing project root; it writes the filesystem type and byte/inode output to its
    Slurm ``.out`` file:
 
    ```console
@@ -356,16 +362,17 @@ output and the Slurm job IDs in this plan after the SDSC run.
    .. code-block:: console
 
       ZARR_PROBE_ROOT="/expanse/lustre/projects/utk154/$USER/phase10-zarr-probe"
-      ZARR_PROBE_ROOT="$ZARR_PROBE_ROOT" sbatch scripts/expanse_zarr_storage_probe.sbatch
-      ZARR_PROBE_ROOT="$ZARR_PROBE_ROOT" PROBE_MODE=read sbatch scripts/expanse_zarr_storage_probe.sbatch
+      ZARR_PROBE_ROOT="$ZARR_PROBE_ROOT" sbatch --constraint=lustre scripts/expanse_zarr_storage_probe.sbatch
+      ZARR_PROBE_ROOT="$ZARR_PROBE_ROOT" PROBE_MODE=read sbatch --constraint=lustre scripts/expanse_zarr_storage_probe.sbatch
 
    The write job must finish before submitting the read job. Keep both output
    files. Confirm the read reports ``coordinate_dtype: float32`` and checks
    rows 0, 500, and 999 (the default 1,000-record probe). Record path class,
    job IDs, file count, bytes, and write/read elapsed seconds. Use identical
    ``PROBE_RECORDS``, ``PROBE_RESIDUES``, and ``PROBE_BATCH_SIZE`` values if
-   overriding defaults. The wrapper requests the Lustre feature and the output
-   file count should be compared with the applicable user/group inode limit.
+   overriding defaults. The wrapper uses CPU ``debug`` and records the path's
+   filesystem type. Add ``--constraint=lustre`` only when the probe root is on
+   Lustre. Compare output file count with the applicable inode limit.
 
 3. **Run the real prediction entry point on a V100.** Submit into a writable
    shared test root:
@@ -373,7 +380,7 @@ output and the Slurm job IDs in this plan after the SDSC run.
    .. code-block:: console
 
       PROJECT_ROOT="/expanse/lustre/projects/utk154/$USER"
-      BASE_RUN_ROOT="$PROJECT_ROOT/phase10-smokes" sbatch scripts/expanse_esmfold_prediction_smoke.sbatch
+      BASE_RUN_ROOT="$PROJECT_ROOT/phase10-smokes" sbatch --constraint=lustre scripts/expanse_esmfold_prediction_smoke.sbatch
 
    Keep the ``.out`` and ``.err`` files and the job-specific run root. Confirm
    the output identifies a V100 and the pinned environment versions, the
@@ -384,9 +391,10 @@ output and the Slurm job IDs in this plan after the SDSC run.
 4. **Recheck concurrent checkout evidence if the earlier output is no longer
    available.** The user reported two overlapping SDSC probe jobs with unique
    claims and all IDs checked in. If repeating it, use one shared writable
-  ``CLAIM_PROBE_ROOT`` on a writable Lustre path, submit the helper twice
-   without ``--reset``, and retain both ``.out`` files and JSON reports. The
-   two reports should show disjoint claims and the completed ledger should
+  ``CLAIM_PROBE_ROOT`` on the target shared path, submit the helper twice
+  without ``--reset``, and retain both ``.out`` files and JSON reports. Add
+  ``--constraint=lustre`` to both submissions only if that path is on Lustre.
+  The two reports should show disjoint claims and the completed ledger should
    have zero pending/claimed IDs. Capture start and end timestamps if scheduler
    overlap is being claimed.
 
@@ -398,19 +406,19 @@ output and the Slurm job IDs in this plan after the SDSC run.
 | Sequence profile and quota | JSON report, shared path, Lustre byte and inode quota output | Awaiting SDSC input/path |
 | Shared Zarr write/read | Both Slurm outputs, path class, file/byte counts and timings | Awaiting SDSC run |
 | V100 prediction smoke | Slurm outputs, GPU/version line, runner report and independent audit | Awaiting SDSC run |
-| Shared claim probe | User-reported pass; target path class and reports/job IDs | Behavior reported passed; Lustre path unconfirmed |
+| Shared claim probe | User-reported pass; target path class and reports/job IDs | Behavior reported passed; filesystem class not recorded |
 
 ## Progress
 
 - Implemented the first standalone filesystem checkout probe in
   `scripts/probe_filesystem_claims.py` and its small synthetic ledger helper.
 - Added `scripts/expanse_filesystem_claim_probe.sbatch` for two-job testing on
-  Expanse `gpu-debug`, plus a guide covering the shared root and submission.
+  Expanse CPU `debug`, plus a guide covering the shared root and submission.
 - A local four-process probe and a manual two-invocation concurrent probe
   passed on the development filesystem. The user reports two overlapping
-  SDSC `gpu-debug` jobs passed with disjoint claims and all IDs checked in;
+  SDSC debug jobs passed with disjoint claims and all IDs checked in;
   the exact probe-root filesystem class was not recorded, so the behavior is
-  user-reported but the target Lustre filesystem gate is not yet verified.
+  user-reported but the target filesystem class is not yet verified.
 - Added GPU-free integration tests and the probe guide. Local CLI smoke runs
   and checkout integration tests pass.
 - Inspected the Transformers 4.48.3 model source: positions are stacked with
@@ -474,7 +482,7 @@ output and the Slurm job IDs in this plan after the SDSC run.
 - Added scheduler reconciliation at job startup. Existing claims are requeued
   immediately only when ``sacct`` reports a terminal job state; unavailable or
   delayed scheduler data leaves claims protected until deadline plus grace.
-- Added a GPU-free, two-job Zarr storage probe with a CPU ``shared`` partition
+- Added a GPU-free, two-job Zarr storage probe with a CPU ``debug`` partition
   wrapper. The local write/read smoke test
   passed; on Expanse, run the write mode and then read mode from separate jobs
   on the same shared shard path and record file count, bytes, and visibility.
@@ -546,28 +554,22 @@ output and the Slurm job IDs in this plan after the SDSC run.
 - Updated the filesystem-probe guide to distinguish its intentionally simple
   stale-lock behavior from the implemented production ledger recovery policy,
   and linked operators to the production recovery instructions.
-- Added a CPU-only Expanse sequence-profile wrapper so the full input scan can
-  run as a single-node Slurm job without reserving a GPU. The wrapper requests
-  four CPUs and 16 GB in ``shared`` and writes the profiler JSON to its Slurm
-  output file.
-- Added ``--constraint="lustre"`` to the Expanse wrappers that read or write
-  shared input, probe, or prediction paths. SDSC's current Expanse filesystem
-  guidance says to request this feature for jobs that need Lustre; the Zarr
-  and profiler instructions now include user/group quota checks and preserve
-  the relevant inode-limit evidence.
-- Added Lustre filesystem-type preflight checks to the profiler, prediction,
-  smoke, Zarr, and filesystem-claim wrappers. They fail early when the input,
-  run root, or probe root is on home/NFS storage, so a pass on the wrong
-  filesystem cannot count as Lustre validation. Successful Slurm logs print
-  the checked path and filesystem type for deployment evidence.
+- Added CPU-only Expanse profile, quota, Zarr, and filesystem-claim wrappers
+  for the ``debug`` partition. The profile gets 30 minutes; the Zarr test gets
+  ten minutes; the claim probe gets eight minutes; quota gets five minutes.
+- Removed Lustre as a hard-coded path requirement from the profile, prediction,
+  smoke, Zarr, claim-probe, and validation wrappers. They log the filesystem
+  type of selected input/output paths. Users add ``--constraint=lustre`` when
+  the chosen path is on Lustre. The quota wrapper remains Lustre-specific.
 - Added a CPU-only Lustre quota wrapper that records user and optional group
   byte/inode limits to a Slurm output file, with the same path-class preflight.
 - Added the quota-wrapper command to the storage runbook and records its
   ``lustre-quota-<job-id>.out`` artifact in the acceptance evidence checklist.
 - Replaced the remaining ``/data`` and generic ``/shared/project`` runbook
   examples with the Expanse project Lustre path pattern and the wrapper's
-  configured account, ``utk154``. Confirm directory access and quota before
-  using the examples.
+  configured account, ``utk154``. The examples add ``--constraint=lustre``
+  only for Lustre paths; other wrappers log the selected path's filesystem
+  type. Confirm directory access and quota before using the examples.
 - Full pinned-environment suite passes (136 passed, 1 optional
   real ESMFold test skipped by default), and explicitly enabled real tests both
   pass. Strict Sphinx HTML build, Python compilation, Slurm shell syntax, and

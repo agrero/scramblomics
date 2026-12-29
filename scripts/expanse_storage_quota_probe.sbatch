@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=lustre-quota-check
-#SBATCH --partition=shared
+#SBATCH --partition=debug
 #SBATCH --constraint="lustre"
 #SBATCH --nodes=1
 #SBATCH --ntasks=1

@@ -110,7 +110,7 @@ The run root contains ``ledger/``, ``structures/``, and ``reports/``. Set
     PROJECT_ROOT="/expanse/lustre/projects/utk154/$USER"
     INPUT_PATH="$PROJECT_ROOT/sequences.parquet" \
     RUN_ROOT="$PROJECT_ROOT/prediction-run" \
-    sbatch scripts/expanse_esmfold_prediction.sbatch
+    sbatch --constraint=lustre scripts/expanse_esmfold_prediction.sbatch
 
 The command writes its report before returning a nonzero status for terminal
 sequence failures or a failed shard audit. A job that stops at its time reserve
@@ -140,22 +140,24 @@ budget. Those long sequences are predicted individually; the token budget does
 not truncate them.
 The examples use the project Lustre layout documented by SDSC,
 ``/expanse/lustre/projects/${SLURM_JOB_ACCOUNT}/${USER}``, with ``utk154`` as
-the account currently configured in these wrappers. Confirm that directory is
-writable for your account before submitting.
-On Expanse, the profiler has a CPU-only wrapper for the single-node ``shared``
-partition, so it does not reserve a GPU while scanning the full input::
+the account currently configured in these wrappers. Lustre is not a software
+requirement; choose a shared path that is writable and has adequate capacity.
+Confirm access before submitting.
+On Expanse, the profiler has a CPU-only wrapper for the ``debug`` partition.
+It requests 30 minutes and no GPU. For an input on Lustre, add the Lustre
+constraint; omit it for a shared home/NFS input::
 
-    PROJECT_ROOT="/expanse/lustre/projects/utk154/$USER"
-    INPUT_PATH="$PROJECT_ROOT/sequences.parquet" sbatch scripts/expanse_sequence_profile.sbatch
+    INPUT_PATH="$HOME/sequences.parquet" sbatch scripts/expanse_sequence_profile.sbatch
+    INPUT_PATH="/expanse/lustre/projects/utk154/$USER/sequences.parquet" sbatch --constraint=lustre scripts/expanse_sequence_profile.sbatch
 
 The JSON report is written to ``sequence-profile-<job-id>.out`` in the submit
 directory. Override ``MAX_TOKENS`` or ``ENV_NAME`` through the submission
-environment when needed. The profile, prediction, smoke, Zarr-probe, and
-filesystem-probe wrappers request ``--constraint="lustre"`` so jobs using the
-shared input or run root land on nodes with the Lustre mount. These wrappers
-also check their target paths and stop early if those paths are not on Lustre.
-On success, they print the detected filesystem type and full path in the Slurm
-output so deployment evidence includes the path class.
+environment when needed. These wrappers print the detected filesystem type
+and full path in the Slurm output. Lustre is not a software requirement; when
+you choose a Lustre path, submit with ``sbatch --constraint=lustre`` so the
+allocated node has the mount. SDSC documents home as a 100 GB source-code
+filesystem rather than a high-throughput data location, so use suitable
+shared storage for large prediction output.
 
 The Expanse wrapper starts with a 512-token budget, one recycle, chunk size 64,
 and FP32, matching the existing V100 validation defaults. ``MAX_TOKENS``,
@@ -166,7 +168,7 @@ For a GPU-backed end-to-end check without preparing an input file, submit the
 smoke wrapper with a writable shared test root::
 
     PROJECT_ROOT="/expanse/lustre/projects/utk154/$USER"
-    BASE_RUN_ROOT="$PROJECT_ROOT/phase10-smokes" sbatch scripts/expanse_esmfold_prediction_smoke.sbatch
+    BASE_RUN_ROOT="$PROJECT_ROOT/phase10-smokes" sbatch --constraint=lustre scripts/expanse_esmfold_prediction_smoke.sbatch
 
 It writes two deterministic short sequences under a job-specific run root,
 predicts them with the production entry point, and runs the independent shard

@@ -1,13 +1,12 @@
 #!/bin/bash
 #SBATCH --job-name=sequence-profile
-#SBATCH --partition=shared
-#SBATCH --constraint="lustre"
+#SBATCH --partition=debug
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=16G
 #SBATCH --account=utk154
-#SBATCH --time=04:00:00
+#SBATCH --time=00:30:00
 #SBATCH --output=sequence-profile-%j.out
 #SBATCH --error=sequence-profile-%j.err
 
@@ -20,17 +19,8 @@ ENV_NAME="${ENV_NAME:-scramblomics}"
 
 cd "$PROJECT_DIR"
 
-require_lustre_path() {
-  local path="$1" label="$2" fs_type
-  fs_type="$(stat -f -c '%T' -- "$path")"
-  if [[ "$fs_type" != "lustre" ]]; then
-    echo "$label must be on Lustre (found $fs_type): $path" >&2
-    exit 2
-  fi
-  echo "$label filesystem: $fs_type ($path)"
-}
-
-require_lustre_path "$INPUT_PATH" "Input"
+input_fs_type="$(stat -f -c '%T' -- "$INPUT_PATH")"
+echo "Input filesystem: $input_fs_type ($INPUT_PATH)"
 
 export PYTHONPATH="$PROJECT_DIR/src${PYTHONPATH:+:$PYTHONPATH}"
 source /etc/profile.d/modules.sh

@@ -72,8 +72,8 @@ job with a new shared probe directory, then submit a read job against that
 same directory::
 
     ZARR_PROBE_ROOT="/expanse/lustre/projects/utk154/$USER/phase10-zarr-probe"
-    ZARR_PROBE_ROOT="$ZARR_PROBE_ROOT" sbatch scripts/expanse_zarr_storage_probe.sbatch
-    ZARR_PROBE_ROOT="$ZARR_PROBE_ROOT" PROBE_MODE=read sbatch scripts/expanse_zarr_storage_probe.sbatch
+    ZARR_PROBE_ROOT="$ZARR_PROBE_ROOT" sbatch --constraint=lustre scripts/expanse_zarr_storage_probe.sbatch
+    ZARR_PROBE_ROOT="$ZARR_PROBE_ROOT" PROBE_MODE=read sbatch --constraint=lustre scripts/expanse_zarr_storage_probe.sbatch
 
 The example path uses Expanse's project Lustre layout
 ``/expanse/lustre/projects/${SLURM_JOB_ACCOUNT}/${USER}`` and the wrappers'
@@ -81,10 +81,10 @@ current ``utk154`` account. Confirm write access and any project-specific
 subdirectory before submitting. SDSC documents this project path layout in its
 `Lustre guide <https://hpc-training.sdsc.edu/hpc-training-docs/sdsc-summer-institute-2023/3.2_data_management/tutorials/LUSTRE/>`_.
 
-The Expanse wrapper runs in the CPU ``shared`` partition without requesting a
-GPU. It requests ``--constraint="lustre"`` so Slurm schedules the job on a
-node with the Lustre mount, then verifies the probe root is on Lustre.
-The output records the detected filesystem type and root. Run the quota check
+The Expanse wrapper runs in the CPU ``debug`` partition for ten minutes without
+requesting a GPU. It records the probe root's filesystem type and path. Add
+``--constraint=lustre`` to the probe submissions when testing a Lustre root.
+Run the quota check
 with the CPU-only Slurm wrapper; it saves user and optional group quota output
 in ``lustre-quota-<job-id>.out``::
 

@@ -1,7 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=esmfold-v100-validation
 #SBATCH --partition=gpu
-#SBATCH --constraint="lustre"
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --gpus=v100:4

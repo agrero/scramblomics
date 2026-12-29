@@ -1,7 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=zarr-storage-probe
-#SBATCH --partition=shared
-#SBATCH --constraint="lustre"
+#SBATCH --partition=debug
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=2
@@ -24,10 +23,6 @@ ENV_NAME="${ENV_NAME:-scramblomics}"
 cd "$PROJECT_DIR"
 mkdir -p "$ZARR_PROBE_ROOT"
 fs_type="$(stat -f -c '%T' -- "$ZARR_PROBE_ROOT")"
-if [[ "$fs_type" != "lustre" ]]; then
-  echo "Zarr probe root must be on Lustre (found $fs_type): $ZARR_PROBE_ROOT" >&2
-  exit 2
-fi
 echo "Zarr probe filesystem: $fs_type ($ZARR_PROBE_ROOT)"
 
 export PYTHONPATH="$PROJECT_DIR/src${PYTHONPATH:+:$PYTHONPATH}"

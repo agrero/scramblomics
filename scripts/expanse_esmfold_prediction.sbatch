@@ -1,7 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=esmfold-predict
 #SBATCH --partition=gpu-debug
-#SBATCH --constraint="lustre"
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=4
@@ -25,18 +24,14 @@ CHUNK_SIZE="${CHUNK_SIZE:-64}"
 
 cd "$PROJECT_DIR"
 mkdir -p "$RUN_ROOT"
-require_lustre_path() {
+report_path_filesystem() {
   local path="$1" label="$2" fs_type
   fs_type="$(stat -f -c '%T' -- "$path")"
-  if [[ "$fs_type" != "lustre" ]]; then
-    echo "$label must be on Lustre (found $fs_type): $path" >&2
-    exit 2
-  fi
   echo "$label filesystem: $fs_type ($path)"
 }
 
-require_lustre_path "$INPUT_PATH" "Input"
-require_lustre_path "$RUN_ROOT" "Run root"
+report_path_filesystem "$INPUT_PATH" "Input"
+report_path_filesystem "$RUN_ROOT" "Run root"
 export PYTHONPATH="$PROJECT_DIR/src${PYTHONPATH:+:$PYTHONPATH}"
 source /etc/profile.d/modules.sh
 module purge

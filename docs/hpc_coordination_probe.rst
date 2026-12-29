@@ -24,8 +24,9 @@ claims left unchecked, and all IDs successful when no other job is running.
 Shared-filesystem check
 -----------------------
 
-Use a new persistent Lustre directory on Expanse. SDSC's project Lustre layout
-is ``/expanse/lustre/projects/<slurm-account>/<user>``; the examples use
+Use a new persistent shared directory on Expanse. Lustre is not required for
+the probe; SDSC's project Lustre layout is
+``/expanse/lustre/projects/<slurm-account>/<user>``; the examples use
 ``utk154`` for the account in the Slurm wrapper. Start two Slurm jobs with the
 same ``--root`` at roughly the same time, each with a
 different ``--run-id`` and without ``--reset``. Each invocation also starts
@@ -52,13 +53,12 @@ jobs produce duplicate claims, unreadable/intermittent ledger updates, or
 lock timeouts, do not build dependent prediction/storage workflows on this
 protocol; select and test a coordination primitive supported by SDSC.
 
-GPU-debug Slurm helper
+CPU debug Slurm helper
 ----------------------
 
-``scripts/expanse_filesystem_claim_probe.sbatch`` requests one node, one GPU
-on ``gpu-debug``, and eight minutes. The GPU is not used; the allocation puts
-the probe on the same class of Expanse node/filesystem path planned for the
-prediction jobs. After pulling the repository and activating the configured
+``scripts/expanse_filesystem_claim_probe.sbatch`` requests one CPU node in
+``debug`` for eight minutes. It does not request a GPU. After pulling the
+repository and activating the configured
 ``scramblomics`` environment, run from the checkout or set ``PROJECT_DIR`` to
 its path. By default, both jobs write under
 ``$PROJECT_DIR/.claim-probe-test``. You can override that with
@@ -66,8 +66,8 @@ its path. By default, both jobs write under
 the helper twice, using the same root and no reset::
 
    export PROJECT_DIR=/path/to/scramblomics
-   CLAIM_PROBE_ROOT="/expanse/lustre/projects/utk154/$USER/phase10-claim-probe" sbatch scripts/expanse_filesystem_claim_probe.sbatch
-   CLAIM_PROBE_ROOT="/expanse/lustre/projects/utk154/$USER/phase10-claim-probe" sbatch scripts/expanse_filesystem_claim_probe.sbatch
+   CLAIM_PROBE_ROOT="/expanse/lustre/projects/utk154/$USER/phase10-claim-probe" sbatch --constraint=lustre scripts/expanse_filesystem_claim_probe.sbatch
+   CLAIM_PROBE_ROOT="/expanse/lustre/projects/utk154/$USER/phase10-claim-probe" sbatch --constraint=lustre scripts/expanse_filesystem_claim_probe.sbatch
 
 The two jobs get distinct Slurm IDs and report files. If the scheduler starts
 them at different times, they may not overlap; check their start/end times in
@@ -78,15 +78,11 @@ and JSON reports are written under ``$PROJECT_DIR/.claim-probe-test`` or the
 overridden ``CLAIM_PROBE_ROOT``. The Slurm ``.out`` file includes explicit UTC
 start and end timestamps for checking whether the jobs overlapped.
 
-The wrapper requests ``--constraint="lustre"``. Expanse's filesystem guidance
-says jobs that need Lustre should request this feature so Slurm does not place
-them on a node without the mount; see the `SDSC Expanse documentation
-<https://access-ci.atlassian.net/wiki/spaces/ACCESSdocumentation/pages/467111296/Expanse+-+SDSC>`_.
-The wrapper also checks that the selected probe root is on Lustre and fails
-early otherwise. Its default root works only when the checkout is on Lustre;
-if the checkout is under home storage, set ``CLAIM_PROBE_ROOT`` to a writable
-Lustre path. The successful Slurm output prints the detected filesystem type
-and probe root.
+The probe accepts the shared filesystem you select and prints its type and
+path in the output. If the selected root is on Lustre, add
+``--constraint=lustre`` to both ``sbatch`` commands so Slurm chooses a node
+with that mount. For a small coordination check, the checkout and probe root
+may stay in home; that does not validate large-scale prediction storage.
 
 The implementation is intentionally a probe, not the production ledger. It
 uses atomic exclusive file creation for the short lock and atomic replacement
