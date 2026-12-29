@@ -107,11 +107,13 @@ def sample_ranks(count: int, seed: int, excluded: set[int] | None = None) -> lis
         raise ValueError(f"count must be between 1 and the {available} available permutations")
 
     rng = random.Random(seed)
-    chosen: set[int] = set()
+    chosen: list[int] = []
+    chosen_set: set[int] = set()
     while len(chosen) < count:
         rank = rng.randrange(PERMUTATION_COUNT)
-        if rank not in excluded:
-            chosen.add(rank)
+        if rank not in excluded and rank not in chosen_set:
+            chosen.append(rank)
+            chosen_set.add(rank)
     return sorted(chosen)
 
 
@@ -128,16 +130,14 @@ def generate_parquet(output: Path, *, count: int, seed: int, exclude: list[Path]
 
     excluded = read_excluded_ranks(exclude)
     ranks = sample_ranks(count, seed, excluded)
-    orders = [unrank_permutation(rank) for rank in ranks]
-    sequences = ["".join(TRIPLETS[index] for index in order) for order in orders]
-    table = pa.table(
-        {
-            "sequence_id": [f"ab42-triplet-permutation-{rank:013d}" for rank in ranks],
-            "sequence": sequences,
-            "permutation_rank": pa.array(ranks, type=pa.int64()),
-            "triplet_order": ["-".join(str(index + 1) for index in order) for order in orders],
-            "source_sequence": [SOURCE_SEQUENCE] * count,
-        }
+    schema = pa.schema(
+        [
+            ("sequence_id", pa.string()),
+            ("sequence", pa.string()),
+            ("permutation_rank", pa.int64()),
+            ("triplet_order", pa.string()),
+            ("source_sequence", pa.string()),
+        ]
     )
     output.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(
@@ -146,7 +146,28 @@ def generate_parquet(output: Path, *, count: int, seed: int, exclude: list[Path]
     os.close(descriptor)
     temporary = Path(temporary_name)
     try:
-        pq.write_table(table, temporary, compression="zstd", row_group_size=8192)
+        with pq.ParquetWriter(temporary, schema, compression="zstd") as writer:
+            for start in range(0, count, 8192):
+                batch_ranks = ranks[start : start + 8192]
+                batch_orders = [unrank_permutation(rank) for rank in batch_ranks]
+                batch_sequences = [
+                    "".join(TRIPLETS[index] for index in order) for order in batch_orders
+                ]
+                table = pa.Table.from_pydict(
+                    {
+                        "sequence_id": [
+                            f"ab42-triplet-permutation-{rank:013d}" for rank in batch_ranks
+                        ],
+                        "sequence": batch_sequences,
+                        "permutation_rank": batch_ranks,
+                        "triplet_order": [
+                            "-".join(str(index + 1) for index in order) for order in batch_orders
+                        ],
+                        "source_sequence": [SOURCE_SEQUENCE] * len(batch_ranks),
+                    },
+                    schema=schema,
+                )
+                writer.write_table(table, row_group_size=len(batch_ranks))
         os.replace(temporary, output)
     finally:
         temporary.unlink(missing_ok=True)
@@ -157,9 +178,9 @@ def generate_parquet(output: Path, *, count: int, seed: int, exclude: list[Path]
         "excluded_prior_ranks": len(excluded),
         "permutation_space": PERMUTATION_COUNT,
         "original_order_excluded": 0 not in set(ranks),
-        "sequence_length_min": min(map(len, sequences)),
-        "sequence_length_max": max(map(len, sequences)),
-        "first_sequence_id": table.column("sequence_id")[0].as_py(),
+        "sequence_length_min": len(SOURCE_SEQUENCE),
+        "sequence_length_max": len(SOURCE_SEQUENCE),
+        "first_sequence_id": f"ab42-triplet-permutation-{ranks[0]:013d}",
     }
 
 

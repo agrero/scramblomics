@@ -201,6 +201,34 @@ If the debug job reaches its deadline with pending input, resubmit the same
 Parquet and ``RUN_ROOT`` to continue the pilot. Use the measured sustained
 rate to set production batch sizes.
 
+The two-GPU pilot completed 1,000 sequences in 92.97 seconds (10.756
+sequences/second). The four-GPU production wrapper uses a linear 2x estimate
+and a 25% safety margin, giving a planning rate of 16.134 sequences/second.
+With a 15-minute shutdown reserve in a 48-hour job, that is approximately
+2,773,415 predictions. This is a capacity estimate; the job report gives the
+actual completed count and any pending work.
+
+Generate a production-sized sample, excluding the pilot ranks, then submit it
+on one four-GPU node. Set ``RUN_ROOT`` to the directory on the storage
+allocation with the needed capacity::
+
+   python scripts/generate_ab42_triplet_permutations.py \
+       --output data/ab42-permutations-001.parquet \
+       --count 2773415 --seed 43 \
+       --exclude data/test-fixtures/ab42-triplet-pilot.parquet
+
+   INPUT_PATH="$PWD/data/ab42-permutations-001.parquet" \
+   RUN_ROOT="/path/on/your/3TB/allocation/ab42-run-001" \
+   sbatch scripts/expanse_ab42_production.sbatch
+
+The production wrapper requests Expanse's ``gpu`` partition, four GPUs, and
+48 hours. It reserves the final 15 minutes for output publication,
+reconciliation, and reporting. Re-submit with the same input and ``RUN_ROOT``
+to resume unfinished work; the shared ledger skips completed and live-claimed
+sequences. Do not replace the input under an existing run root. To start a new
+sample after one is exhausted, generate another Parquet with every earlier
+sample passed through ``--exclude`` and use a new run root.
+
 For a GPU-backed end-to-end check without preparing an input file, submit the
 smoke wrapper with a writable shared test root::
 

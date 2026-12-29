@@ -1,0 +1,65 @@
+Input filesystem: nfs (/home/aguerrero/repos/scramblomics/data/test-fixtures/ab42-triplet-pilot.parquet)
+Run root filesystem: nfs (/home/aguerrero/phase10-ab42-pilot)
+Host: exp-7-59
+Slurm job: 56803171
+Environment: scramblomics
+CUDA_VISIBLE_DEVICES=0,1
+0, Tesla V100-SXM2-32GB, 32768 MiB
+1, Tesla V100-SXM2-32GB, 32768 MiB
+torch=2.5.1+cu121 cuda=True transformers=4.48.3 zarr=3.1.6
+{
+  "attempted_this_job": 1000,
+  "completed_this_job": 1000,
+  "deadline_epoch": 1798581632.0,
+  "elapsed_seconds": 92.97199368476868,
+  "failed_attempts_this_job": 0,
+  "failed_index_ranges": [],
+  "finished_at": 1798579930.0296433,
+  "input_count": 1000,
+  "input_fingerprint": "946cfcc4253dc083c6c56a26f7993cd16a8d7db0e55d00197c36eb53c89c68c5",
+  "job_id": "56803171",
+  "job_shard_audit": {
+    "adopted_orphan_rows": 0,
+    "claimed_index_ranges": [],
+    "duplicate_ids": {},
+    "input_count": 1000,
+    "ledger_counts": {
+      "claimed": 0,
+      "failure": 0,
+      "pending": 0,
+      "success": 1000
+    },
+    "mismatched_ids": [],
+    "missing_rows": [],
+    "ok": true,
+    "orphan_rows": [],
+    "shard_tokens": [
+      1
+    ],
+    "successful_locations_checked": 1000
+  },
+  "ledger_counts": {
+    "claimed": 0,
+    "failure": 0,
+    "pending": 0,
+    "success": 1000
+  },
+  "model_settings": {
+    "cache_dir": null,
+    "chunk_size": 64,
+    "model_name": "facebook/esmfold_v1",
+    "num_recycles": 1,
+    "precision": "float32",
+    "revision": null
+  },
+  "owner_token": 1,
+  "pending_index_ranges": [],
+  "reclaimed_expired_claims": 0,
+  "released_claims": 0,
+  "report_path": "/home/aguerrero/phase10-ab42-pilot/reports/job-56803171-00000001.json",
+  "schema_version": 1,
+  "shard_path": "/home/aguerrero/phase10-ab42-pilot/structures/job-56803171-00000001.zarr",
+  "started_at": 1798579837.0576496,
+  "stop_reason": "backlog_exhausted"
+}
+[aguerrero@login01 scramblomics]$ 

@@ -179,7 +179,7 @@ reported 3 TB capacity if that capacity is available to this run.
   independent processes together; each must acquire the lock in turn, claim a
   bounded set, and record ownership before releasing the lock.
 - Run the probe first on the development filesystem, then as a small SDSC
-  multi-process/multi-job smoke test using the intended shared `/data` path.
+  multi-process/multi-job smoke test on the shared path selected for the run.
   Confirm only one lock winner at a time, no sequence is claimed twice, and
   ledger updates become visible to all participants. A local pass is not
   evidence that the SDSC filesystem has the same guarantees.
@@ -191,8 +191,8 @@ reported 3 TB capacity if that capacity is available to this run.
 - Document the ~3.8 million sequence count, structure-size distribution,
   quotas, metadata-operation behavior, shared visibility, and Slurm deadline
   discovery.
-- Configure the production root under `/data`; accept a different explicit
-  root for development and tests.
+- Configure the production root under the user's confirmed shared storage
+  allocation; accept a different explicit root for development and tests.
 - Confirm supported Zarr behavior and ESMFold tensor/mask mapping in the
   configured Transformers 4.48.3 environment.
 - Select ledger coordination and shard layout before implementing concurrency.
@@ -310,11 +310,10 @@ For the model-conversion increment, cover
 
 ## Open questions
 
-- Which shared writable path will hold the production run root, and what
-  capacity/quota limits apply? The probe's `.claim-probe-test` subdirectory
-  was used successfully according to the user's SDSC run, but its filesystem
-  class was not recorded. Production output should use an explicitly
-  configured Lustre location with byte and inode quotas captured.
+- Which exact shared writable path is backed by the user's reported 3 TB
+  allocation, and what quota applies? The probe ran successfully on NFS, and
+  the two-GPU pilot wrote prediction shards on NFS. The production run root
+  still needs to be pointed at the confirmed 3 TB path.
 - What is the structure-size distribution and what file-count/quota limits
   apply for approximately 3.8 million sequences? Run
   ``scripts/profile_sequence_input.py`` on the stable dataset to collect its
@@ -324,9 +323,9 @@ For the model-conversion increment, cover
   on Expanse show a need for fixed-size subshards.
 - Current retry/health defaults are two attempts per sequence and eight
   failures within 300 seconds; tune after representative GPU runs.
-- Validate the actual pinned FP32 prediction runner on an Expanse V100. Its
-  full GPU path has now passed locally on an A6000, but the target GPU and
-  cluster filesystem still need deployment validation.
+- The pinned FP32 prediction runner and the 1,000-sequence pilot passed on
+  Expanse V100 GPUs. Validate the four-GPU throughput estimate during the
+  first production job and adjust subsequent sample sizes from its report.
 
 ## Remaining Expanse evidence to collect
 
@@ -377,18 +376,14 @@ output and the Slurm job IDs in this plan after the SDSC run.
    behavior, but does not establish that home is suitable for production-scale
    structure storage.
 
-3. **Run the real prediction entry point on a V100.** Submit into a writable
-   shared test root:
-
-   .. code-block:: console
-
-      BASE_RUN_ROOT="$HOME/phase10-smokes" sbatch scripts/expanse_esmfold_prediction_smoke.sbatch
-
-   Keep the ``.out`` and ``.err`` files and the job-specific run root. Confirm
-   the output identifies a V100 and the pinned environment versions, the
-   production CLI reports two completed sequences with no terminal failures,
-   and the independent audit reports ``ok: true`` with two successful
-   locations. Record the job ID and elapsed time.
+3. **Prediction checks on Expanse — passed.** Job ``56801285`` ran the
+   two-sequence smoke on a V100 with the pinned environment, completed both
+   predictions, and passed the independent audit. Job ``56803171`` ran the
+   1,000-sequence Aβ42 triplet pilot on two V100 GPUs; all 1,000 completed in
+   92.97 seconds with no failed attempts and a clean shard audit. The pilot
+   input is ``data/test-fixtures/ab42-triplet-pilot.parquet``. Four-GPU
+   production throughput is estimated from this two-GPU rate with linear
+   scaling and a 25% safety margin; it has not yet been measured directly.
 
 4. **Recheck concurrent checkout evidence if the earlier output is no longer
    available.** The user reported two overlapping SDSC probe jobs with unique
@@ -408,7 +403,7 @@ output and the Slurm job IDs in this plan after the SDSC run.
 | Local implementation | Pinned suite: 136 passed, 1 skipped; real ESMFold integration: 2 passed; docs, compilation, wrapper syntax, and diff checks pass | Verified locally |
 | Sequence profile and quota | JSON report, shared path, applicable quota evidence | Fixture profile passed on NFS; production input and NFS quota remain unknown |
 | Shared Zarr write/read | Jobs 56798986 (write) and 56799092 (read), NFS path `/home/aguerrero/phase10-zarr-probe`; 1,000 × 200-residue records, 130 files, 19,601,003 bytes; write 1.947 s, read 0.396 s; selective rows 0/500/999 and float32 confirmed | Passed on home/NFS |
-| V100 prediction smoke | Slurm outputs, GPU/version line, runner report and independent audit | Awaiting SDSC run |
+| V100 prediction smoke and two-GPU pilot | Job 56801285 passed the V100 smoke audit; job 56803171 completed 1,000 42-residue permutations in 92.97 seconds on two V100 GPUs with a clean shard audit | Passed on Expanse; four-GPU rate remains estimated |
 | Shared claim probe | Jobs 56799832 and 56800032 overlapped on host `exp-7-59` using the same NFS root; both report pass and a final ledger with 400 successes, 0 pending, and 0 claimed | NFS overlap/final state observed; per-job JSON reports needed to verify disjoint claims on a fresh ledger |
 
 ## Progress
@@ -586,8 +581,12 @@ output and the Slurm job IDs in this plan after the SDSC run.
   enabled on both local A6000s. This host still has no ``sbatch`` or
   ``squeue`` commands, so Expanse V100 behavior and target scheduler/filesystem
   semantics remain unverified.
-- Remaining Phase 10 work: run the sequence profiler against the stable
-  dataset, record its length distribution and production quotas, validate Zarr
-  chunk/file behavior on the target shared filesystem, and submit the pinned
-  ESMFold prediction smoke wrapper on Expanse. These
-  deployment checks remain acceptance gaps, so Phase 10 is not complete.
+- Added the four-GPU, 48-hour Expanse production wrapper with a 15-minute
+  shutdown reserve and repeat-safe use of the same input/run root. The
+  two-GPU pilot projects approximately 2.77 million predictions per 48-hour
+  job after a 25% safety margin; four-GPU throughput remains an estimate.
+- Remaining Phase 10 work: verify cross-job claim disjointness from the NFS
+  probe reports or a fresh-root run, confirm the actual path backed by the
+  reported 3 TB allocation, generate and run a production-sized sample, and
+  compare actual output rate with the estimate. These deployment checks remain
+  acceptance gaps, so Phase 10 is not complete.
