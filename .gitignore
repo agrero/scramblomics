@@ -34,6 +34,7 @@ esmfold-validation-*.err
 # Large generated structures and analysis data
 *_seq_umap_tests/
 **/*.parquet
+!data/test-fixtures/sequences.parquet
 **/*.zarr/
 **/*.h5
 **/*.hdf5
