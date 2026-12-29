@@ -25,19 +25,17 @@ Shared-filesystem check
 -----------------------
 
 Use a new persistent shared directory on Expanse. Lustre is not required for
-the probe; SDSC's project Lustre layout is
-``/expanse/lustre/projects/<slurm-account>/<user>``; the examples use
-``utk154`` for the account in the Slurm wrapper. Start two Slurm jobs with the
-same ``--root`` at roughly the same time, each with a
+the probe. These examples use a directory in home/NFS; start two Slurm jobs
+with the same ``--root`` at roughly the same time, each with a
 different ``--run-id`` and without ``--reset``. Each invocation also starts
 multiple local worker processes. For example, submit two copies of::
 
    python scripts/probe_filesystem_claims.py --root \
-       "/expanse/lustre/projects/utk154/$USER/claim-probe-01" \
+       "$HOME/phase10-claim-probe" \
        --sequences 200 --workers 4 --batch-size 5 --run-id job-A
 
    python scripts/probe_filesystem_claims.py --root \
-       "/expanse/lustre/projects/utk154/$USER/claim-probe-01" \
+       "$HOME/phase10-claim-probe" \
        --sequences 200 --workers 4 --batch-size 5 --run-id job-B
 
 The explicit root must be shared and persistent across both jobs. Do not use
@@ -66,8 +64,8 @@ its path. By default, both jobs write under
 the helper twice, using the same root and no reset::
 
    export PROJECT_DIR=/path/to/scramblomics
-   CLAIM_PROBE_ROOT="/expanse/lustre/projects/utk154/$USER/phase10-claim-probe" sbatch --constraint=lustre scripts/expanse_filesystem_claim_probe.sbatch
-   CLAIM_PROBE_ROOT="/expanse/lustre/projects/utk154/$USER/phase10-claim-probe" sbatch --constraint=lustre scripts/expanse_filesystem_claim_probe.sbatch
+   CLAIM_PROBE_ROOT="$HOME/phase10-claim-probe" sbatch scripts/expanse_filesystem_claim_probe.sbatch
+   CLAIM_PROBE_ROOT="$HOME/phase10-claim-probe" sbatch scripts/expanse_filesystem_claim_probe.sbatch
 
 The two jobs get distinct Slurm IDs and report files. If the scheduler starts
 them at different times, they may not overlap; check their start/end times in

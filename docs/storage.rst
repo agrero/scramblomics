@@ -71,29 +71,17 @@ time without loading ESMFold. For a shared-filesystem check, submit a write
 job with a new shared probe directory, then submit a read job against that
 same directory::
 
-    ZARR_PROBE_ROOT="/expanse/lustre/projects/utk154/$USER/phase10-zarr-probe"
-    ZARR_PROBE_ROOT="$ZARR_PROBE_ROOT" sbatch --constraint=lustre scripts/expanse_zarr_storage_probe.sbatch
-    ZARR_PROBE_ROOT="$ZARR_PROBE_ROOT" PROBE_MODE=read sbatch --constraint=lustre scripts/expanse_zarr_storage_probe.sbatch
-
-The example path uses Expanse's project Lustre layout
-``/expanse/lustre/projects/${SLURM_JOB_ACCOUNT}/${USER}`` and the wrappers'
-current ``utk154`` account. Confirm write access and any project-specific
-subdirectory before submitting. SDSC documents this project path layout in its
-`Lustre guide <https://hpc-training.sdsc.edu/hpc-training-docs/sdsc-summer-institute-2023/3.2_data_management/tutorials/LUSTRE/>`_.
+    ZARR_PROBE_ROOT="$HOME/phase10-zarr-probe"
+    ZARR_PROBE_ROOT="$ZARR_PROBE_ROOT" sbatch scripts/expanse_zarr_storage_probe.sbatch
+    ZARR_PROBE_ROOT="$ZARR_PROBE_ROOT" PROBE_MODE=read sbatch scripts/expanse_zarr_storage_probe.sbatch
 
 The Expanse wrapper runs in the CPU ``debug`` partition for ten minutes without
 requesting a GPU. It records the probe root's filesystem type and path. Add
 ``--constraint=lustre`` to the probe submissions when testing a Lustre root.
-Run the quota check
-with the CPU-only Slurm wrapper; it saves user and optional group quota output
-in ``lustre-quota-<job-id>.out``::
-
-    QUOTA_PATH="$ZARR_PROBE_ROOT" sbatch scripts/expanse_storage_quota_probe.sbatch
-    QUOTA_PATH="$ZARR_PROBE_ROOT" PROJECT_GROUP="$PROJECT_GROUP" sbatch scripts/expanse_storage_quota_probe.sbatch
-
-Set ``PROJECT_GROUP`` to the group that owns the allocation; omit the second
-submission if no group quota applies. The wrapper checks that the requested
-path is on Lustre before querying limits.
+For the current home/NFS test, omit that constraint. Home was confirmed
+visible from an Expanse compute node by the sequence-profile job. The
+Lustre-only quota wrapper can be skipped when no Lustre path is in use; this
+repository does not currently provide an NFS quota probe.
 SDSC's `Expanse filesystem guidance
 <https://access-ci.atlassian.net/wiki/spaces/ACCESSdocumentation/pages/467111296/Expanse+-+SDSC>`_
 also documents a 2-million-file-per-user limit on Lustre scratch, which makes

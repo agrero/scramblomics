@@ -35,6 +35,7 @@ esmfold-validation-*.err
 *_seq_umap_tests/
 **/*.parquet
 !data/test-fixtures/sequences.parquet
+!data/test-fixtures/ab42-triplet-pilot.parquet
 **/*.zarr/
 **/*.h5
 **/*.hdf5

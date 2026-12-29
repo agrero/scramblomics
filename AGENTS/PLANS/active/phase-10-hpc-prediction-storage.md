@@ -49,9 +49,7 @@ Implemented before this phase:
 ## Agreed direction from user feedback
 
 - Avoid requiring a database service. Start with files under one configurable
-  shared run root. Expanse examples use the project Lustre layout
-  `/expanse/lustre/projects/<slurm-account>/<user>/...` when that path is
-  confirmed writable. Lustre is not required by the software: the selected
+  shared run root. Lustre is not required by the software: the selected
   path must be shared by the participating jobs and have suitable capacity.
   Expanse home is NFS and documented as a 100 GB source-code filesystem, so it
   can serve small coordination checks but is not the planned production
@@ -160,6 +158,16 @@ per input sequence and each job owns one appendable shard. Revisit shard
 subdivision only if Expanse measurements show excessive chunk/file counts or
 recovery cost. A separate compaction operation can later combine shards and
 update the catalog safely.
+
+Capacity planning estimate: a local synthetic Zarr shard with 1,000
+42-residue structures and eight atoms per residue occupied 6,424,949 bytes
+(about 6.4 KB per structure). Linear scaling to 3.8 million structures is
+about 24.4 GB, before filesystem overhead and any retry/duplicate retention.
+The fixed-width ledger adds about 103 MB at 27 bytes per sequence. This is a
+planning estimate, not measured ESMFold output; actual atom counts, metadata,
+sequence count, and retained failed/retried shards should be checked against
+the production input and storage quota. It is comfortably below the user's
+reported 3 TB capacity if that capacity is available to this run.
 
 ## Proposed implementation sequence
 
@@ -326,34 +334,27 @@ The local implementation and tests are complete enough for these deployment
 checks. Keep each probe root separate from production data. Record command
 output and the Slurm job IDs in this plan after the SDSC run.
 
-1. **Profile the stable production input.** From the pulled repository checkout
-   and activated environment, run:
+1. **Profile the stable production input.** The synthetic fixture at
+   ``data/test-fixtures/sequences.parquet`` was profiled successfully on
+   Expanse job ``56797882`` from the home/NFS checkout. It contains 4 sequences
+   and 1,239 residues, with lengths 18–601; 2 sequences are over the 512-token
+   batch budget and are not truncated. This verifies the wrapper and Parquet
+   path on NFS, not the production input. Profile the production input once it
+   is located:
 
    .. code-block:: console
 
-      PROJECT_ROOT="/expanse/lustre/projects/utk154/$USER"
-      INPUT_PATH="$PROJECT_ROOT/sequences.parquet" sbatch --constraint=lustre scripts/expanse_sequence_profile.sbatch
+      INPUT_PATH="$HOME/repos/scramblomics/data/test-fixtures/sequences.parquet" sbatch scripts/expanse_sequence_profile.sbatch
 
    The CPU-only wrapper uses Expanse's ``debug`` partition with a 30-minute
    limit and writes JSON to ``sequence-profile-<job-id>.out`` in the submit
-   directory. For an input on a non-Lustre shared filesystem, omit
-   ``--constraint=lustre``; the wrapper logs the detected filesystem type.
+   directory. The reported run identified the input filesystem as ``nfs``.
    Save the fields ``sequence_count``, ``total_residues``, min/max/mean,
    p50/p90/p95/p99 lengths, and ``sequences_longer_than_batch_budget``. The
-   long sequences are not truncated. Also record the configured run-root path,
-   available project quota, and the source of that quota value. From the
-   Lustre filesystem, capture the user's Lustre quota. If the project group
-   has a quota, capture that too. Submit the Lustre-only quota wrapper against
-   the existing project root; it writes the filesystem type and byte/inode output to its
-   Slurm ``.out`` file:
-
-   ```console
-   QUOTA_PATH="$PROJECT_ROOT" sbatch scripts/expanse_storage_quota_probe.sbatch
-   QUOTA_PATH="$PROJECT_ROOT" PROJECT_GROUP="$PROJECT_GROUP" sbatch scripts/expanse_storage_quota_probe.sbatch
-   ```
-
-   Set ``PROJECT_GROUP`` to the Unix group that owns the allocation before
-   running the group command; omit it if SDSC has not assigned a group quota.
+   long sequences are not truncated. Record the configured run-root path and
+   available quota if SDSC provides it. The Lustre quota wrapper is relevant
+   only if a Lustre path is selected; skip it while using home/NFS. No NFS
+   quota probe is currently provided.
 
 2. **Check Zarr publication and selective reads on the shared filesystem.**
    Choose a new writable probe root, then submit write and read jobs with the
@@ -361,9 +362,9 @@ output and the Slurm job IDs in this plan after the SDSC run.
 
    .. code-block:: console
 
-      ZARR_PROBE_ROOT="/expanse/lustre/projects/utk154/$USER/phase10-zarr-probe"
-      ZARR_PROBE_ROOT="$ZARR_PROBE_ROOT" sbatch --constraint=lustre scripts/expanse_zarr_storage_probe.sbatch
-      ZARR_PROBE_ROOT="$ZARR_PROBE_ROOT" PROBE_MODE=read sbatch --constraint=lustre scripts/expanse_zarr_storage_probe.sbatch
+      ZARR_PROBE_ROOT="$HOME/phase10-zarr-probe"
+      ZARR_PROBE_ROOT="$ZARR_PROBE_ROOT" sbatch scripts/expanse_zarr_storage_probe.sbatch
+      ZARR_PROBE_ROOT="$ZARR_PROBE_ROOT" PROBE_MODE=read sbatch scripts/expanse_zarr_storage_probe.sbatch
 
    The write job must finish before submitting the read job. Keep both output
    files. Confirm the read reports ``coordinate_dtype: float32`` and checks
@@ -371,16 +372,17 @@ output and the Slurm job IDs in this plan after the SDSC run.
    job IDs, file count, bytes, and write/read elapsed seconds. Use identical
    ``PROBE_RECORDS``, ``PROBE_RESIDUES``, and ``PROBE_BATCH_SIZE`` values if
    overriding defaults. The wrapper uses CPU ``debug`` and records the path's
-   filesystem type. Add ``--constraint=lustre`` only when the probe root is on
-   Lustre. Compare output file count with the applicable inode limit.
+   filesystem type. The reported profile job confirmed home is mounted as NFS
+   on the compute node. This small test checks NFS visibility and Zarr
+   behavior, but does not establish that home is suitable for production-scale
+   structure storage.
 
 3. **Run the real prediction entry point on a V100.** Submit into a writable
    shared test root:
 
    .. code-block:: console
 
-      PROJECT_ROOT="/expanse/lustre/projects/utk154/$USER"
-      BASE_RUN_ROOT="$PROJECT_ROOT/phase10-smokes" sbatch --constraint=lustre scripts/expanse_esmfold_prediction_smoke.sbatch
+      BASE_RUN_ROOT="$HOME/phase10-smokes" sbatch scripts/expanse_esmfold_prediction_smoke.sbatch
 
    Keep the ``.out`` and ``.err`` files and the job-specific run root. Confirm
    the output identifies a V100 and the pinned environment versions, the
@@ -392,8 +394,9 @@ output and the Slurm job IDs in this plan after the SDSC run.
    available.** The user reported two overlapping SDSC probe jobs with unique
    claims and all IDs checked in. If repeating it, use one shared writable
   ``CLAIM_PROBE_ROOT`` on the target shared path, submit the helper twice
-  without ``--reset``, and retain both ``.out`` files and JSON reports. Add
-  ``--constraint=lustre`` to both submissions only if that path is on Lustre.
+  without ``--reset``, and retain both ``.out`` files and JSON reports. For
+  the current home/NFS check, use ``$HOME/phase10-claim-probe`` and omit the
+  Lustre constraint.
   The two reports should show disjoint claims and the completed ledger should
    have zero pending/claimed IDs. Capture start and end timestamps if scheduler
    overlap is being claimed.
@@ -403,10 +406,10 @@ output and the Slurm job IDs in this plan after the SDSC run.
 | Check | Evidence to record | Status |
 | --- | --- | --- |
 | Local implementation | Pinned suite: 136 passed, 1 skipped; real ESMFold integration: 2 passed; docs, compilation, wrapper syntax, and diff checks pass | Verified locally |
-| Sequence profile and quota | JSON report, shared path, Lustre byte and inode quota output | Awaiting SDSC input/path |
-| Shared Zarr write/read | Both Slurm outputs, path class, file/byte counts and timings | Awaiting SDSC run |
+| Sequence profile and quota | JSON report, shared path, applicable quota evidence | Fixture profile passed on NFS; production input and NFS quota remain unknown |
+| Shared Zarr write/read | Jobs 56798986 (write) and 56799092 (read), NFS path `/home/aguerrero/phase10-zarr-probe`; 1,000 × 200-residue records, 130 files, 19,601,003 bytes; write 1.947 s, read 0.396 s; selective rows 0/500/999 and float32 confirmed | Passed on home/NFS |
 | V100 prediction smoke | Slurm outputs, GPU/version line, runner report and independent audit | Awaiting SDSC run |
-| Shared claim probe | User-reported pass; target path class and reports/job IDs | Behavior reported passed; filesystem class not recorded |
+| Shared claim probe | Jobs 56799832 and 56800032 overlapped on host `exp-7-59` using the same NFS root; both report pass and a final ledger with 400 successes, 0 pending, and 0 claimed | NFS overlap/final state observed; per-job JSON reports needed to verify disjoint claims on a fresh ledger |
 
 ## Progress
 

@@ -147,7 +147,7 @@ On Expanse, the profiler has a CPU-only wrapper for the ``debug`` partition.
 It requests 30 minutes and no GPU. For an input on Lustre, add the Lustre
 constraint; omit it for a shared home/NFS input::
 
-    INPUT_PATH="$HOME/sequences.parquet" sbatch scripts/expanse_sequence_profile.sbatch
+    INPUT_PATH="$HOME/repos/scramblomics/data/test-fixtures/sequences.parquet" sbatch scripts/expanse_sequence_profile.sbatch
     INPUT_PATH="/expanse/lustre/projects/utk154/$USER/sequences.parquet" sbatch --constraint=lustre scripts/expanse_sequence_profile.sbatch
 
 The JSON report is written to ``sequence-profile-<job-id>.out`` in the submit
@@ -164,20 +164,57 @@ and FP32, matching the existing V100 validation defaults. ``MAX_TOKENS``,
 ``NUM_RECYCLES``, and ``CHUNK_SIZE`` can be adjusted after a representative GPU
 run.
 
+Aβ42 triplet-permutation pilot
+------------------------------
+
+``scripts/generate_ab42_triplet_permutations.py`` splits the supplied Aβ42
+sequence into fourteen consecutive three-residue blocks. It samples
+permutations of those blocks, keeping each block intact so every generated
+sequence remains 42 residues long. The original ordering is excluded. The
+Parquet includes ``sequence_id`` and ``sequence`` for the prediction runner,
+plus ``permutation_rank`` and ``triplet_order`` for traceability. Generate the
+agreed 1,000-sequence pilot with:
+
+.. code-block:: console
+
+   python scripts/generate_ab42_triplet_permutations.py \
+       --output data/test-fixtures/ab42-triplet-pilot.parquet \
+       --count 1000 --seed 42
+
+To generate a later sample without reusing ranks from previous samples, pass
+each earlier generator output using a repeated ``--exclude`` option. Generate
+sample files serially. Use one fixed input and run root for all jobs that
+continue the same pilot; each new sample file requires a new run root because
+the prediction ledger fingerprints input contents and order.
+
+The two-GPU debug pilot submission is:
+
+.. code-block:: console
+
+   INPUT_PATH="$PWD/data/test-fixtures/ab42-triplet-pilot.parquet" \
+   RUN_ROOT="$HOME/phase10-ab42-pilot" \
+   sbatch --partition=gpu-debug --gpus=2 --time=00:30:00 \
+       scripts/expanse_esmfold_prediction.sbatch
+
+The prediction wrapper detects visible GPUs and starts one worker per GPU.
+If the debug job reaches its deadline with pending input, resubmit the same
+Parquet and ``RUN_ROOT`` to continue the pilot. Use the measured sustained
+rate to set production batch sizes.
+
 For a GPU-backed end-to-end check without preparing an input file, submit the
 smoke wrapper with a writable shared test root::
 
-    PROJECT_ROOT="/expanse/lustre/projects/utk154/$USER"
-    BASE_RUN_ROOT="$PROJECT_ROOT/phase10-smokes" sbatch --constraint=lustre scripts/expanse_esmfold_prediction_smoke.sbatch
+    BASE_RUN_ROOT="$HOME/phase10-smokes" sbatch scripts/expanse_esmfold_prediction_smoke.sbatch
 
 It writes two deterministic short sequences under a job-specific run root,
 predicts them with the production entry point, and runs the independent shard
 audit. Keep the generated run root for inspection until the smoke passes.
 
-The SDSC shared-filesystem claim probe passed in the user's two-job report.
-The production prediction runner still needs an ESMFold GPU smoke run on the
-pinned Transformers 4.48.3 environment. Run the GPU-free Zarr storage probe on
-the target shared filesystem before production-scale predictions. Claims
+The SDSC shared-filesystem claim probe has completed on NFS; verify cross-job
+disjoint claims from the per-job JSON reports. The ESMFold smoke test passed on
+an Expanse V100 with the pinned Transformers 4.48.3 environment. Run the
+GPU-free Zarr storage probe on the target shared filesystem before
+production-scale predictions. Claims
 whose Slurm owners have terminal accounting states are reclaimed at startup;
 unknown states fall back to deadline plus grace. A stale short-lived lock can
 be recovered with ``scripts/recover_prediction_lock.py`` after verifying its
