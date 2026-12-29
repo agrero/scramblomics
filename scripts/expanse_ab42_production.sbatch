@@ -15,8 +15,10 @@
 set -euo pipefail
 
 PROJECT_DIR="${PROJECT_DIR:-$SLURM_SUBMIT_DIR}"
-INPUT_PATH="${INPUT_PATH:?Set INPUT_PATH to a stable triplet-permutation Parquet file}"
-RUN_ROOT="${RUN_ROOT:?Set RUN_ROOT to a persistent shared directory with sufficient capacity}"
+CAMPAIGN_ROOT="${CAMPAIGN_ROOT:?Set CAMPAIGN_ROOT to a persistent shared directory with sufficient capacity}"
+BATCH_ID="${BATCH_ID:-1}"
+BATCH_SIZE="${BATCH_SIZE:-2773415}"
+BASE_SEED="${BASE_SEED:-42}"
 ENV_NAME="${ENV_NAME:-scramblomics}"
 TIME_RESERVE_SECONDS="${TIME_RESERVE_SECONDS:-900}"
 CLAIM_BATCH_SIZE="${CLAIM_BATCH_SIZE:-128}"
@@ -32,20 +34,36 @@ PRODUCTION_GPUS=4
 PILOT_GPUS=2
 
 cd "$PROJECT_DIR"
-if [[ ! -f "$INPUT_PATH" ]]; then
-  echo "Input Parquet does not exist: $INPUT_PATH" >&2
+if [[ ! "$BATCH_ID" =~ ^[1-9][0-9]*$ ]]; then
+  echo "BATCH_ID must be a positive integer: $BATCH_ID" >&2
   exit 2
 fi
-mkdir -p "$RUN_ROOT"
+if [[ ! "$BATCH_SIZE" =~ ^[1-9][0-9]*$ ]]; then
+  echo "BATCH_SIZE must be a positive integer: $BATCH_SIZE" >&2
+  exit 2
+fi
+if [[ ! "$BASE_SEED" =~ ^[0-9]+$ ]]; then
+  echo "BASE_SEED must be a non-negative integer: $BASE_SEED" >&2
+  exit 2
+fi
+
+printf -v BATCH_LABEL '%05d' "$BATCH_ID"
+INPUT_DIR="$CAMPAIGN_ROOT/inputs"
+INPUT_PATH="$INPUT_DIR/ab42-batch-${BATCH_LABEL}.parquet"
+RUN_ROOT="$CAMPAIGN_ROOT/runs/ab42-batch-${BATCH_LABEL}"
+PILOT_INPUT_PATH="$PROJECT_DIR/data/test-fixtures/ab42-triplet-pilot.parquet"
+if [[ ! -f "$PILOT_INPUT_PATH" ]]; then
+  echo "Pilot Parquet needed to exclude its ranks is missing: $PILOT_INPUT_PATH" >&2
+  exit 2
+fi
+
+mkdir -p "$INPUT_DIR" "$RUN_ROOT"
 
 report_path_filesystem() {
   local path="$1" label="$2" fs_type
   fs_type="$(stat -f -c '%T' -- "$path")"
   echo "$label filesystem: $fs_type ($path)"
 }
-
-report_path_filesystem "$INPUT_PATH" "Input"
-report_path_filesystem "$RUN_ROOT" "Run root"
 
 source /etc/profile.d/modules.sh
 module purge
@@ -55,6 +73,42 @@ eval "$(micromamba shell hook --shell bash)"
 micromamba activate "$ENV_NAME"
 
 export PYTHONPATH="$PROJECT_DIR/src${PYTHONPATH:+:$PYTHONPATH}"
+if [[ -f "$INPUT_PATH" ]]; then
+  echo "Reusing batch $BATCH_ID input: $INPUT_PATH"
+else
+  exclude_args=(--exclude "$PILOT_INPUT_PATH")
+  for ((prior_id = 1; prior_id < BATCH_ID; prior_id++)); do
+    printf -v prior_label '%05d' "$prior_id"
+    prior_input="$INPUT_DIR/ab42-batch-${prior_label}.parquet"
+    if [[ ! -f "$prior_input" ]]; then
+      echo "Cannot create batch $BATCH_ID: earlier batch input is missing: $prior_input" >&2
+      exit 2
+    fi
+    exclude_args+=(--exclude "$prior_input")
+  done
+  batch_seed=$((BASE_SEED + BATCH_ID))
+  echo "Generating batch $BATCH_ID with $BATCH_SIZE unique triplet permutations (seed $batch_seed)"
+  if ! python scripts/generate_ab42_triplet_permutations.py \
+    --output "$INPUT_PATH" \
+    --count "$BATCH_SIZE" \
+    --seed "$batch_seed" \
+    "${exclude_args[@]}"; then
+    if [[ -f "$INPUT_PATH" ]]; then
+      echo "Another submission created the deterministic batch input: $INPUT_PATH"
+    else
+      exit 1
+    fi
+  fi
+fi
+
+input_rows="$(python -c 'import pyarrow.parquet as pq, sys; print(pq.ParquetFile(sys.argv[1]).metadata.num_rows)' "$INPUT_PATH")"
+if [[ "$input_rows" != "$BATCH_SIZE" ]]; then
+  echo "Batch $BATCH_ID already has $input_rows rows, but BATCH_SIZE is $BATCH_SIZE; keep the original batch size for this ID" >&2
+  exit 2
+fi
+
+report_path_filesystem "$INPUT_PATH" "Input"
+report_path_filesystem "$RUN_ROOT" "Run root"
 echo "Host: $(hostname)"
 echo "Slurm job: $SLURM_JOB_ID"
 echo "Slurm deadline: ${SLURM_JOB_END_TIME:-unavailable}"
@@ -78,6 +132,9 @@ print(f"Linear {production_gpus}-GPU rate estimate: {scaled_rate:.3f} sequences/
 print(f"Planning rate after safety factor {float(safety):.2f}: {planning_rate:.3f} sequences/second")
 print(f"Approximate 48-hour planning capacity with {reserve}s reserved: {capacity} sequences")
 PY
+
+echo "Batch input: $INPUT_PATH"
+echo "Batch run root: $RUN_ROOT"
 
 python scripts/predict_esmfold.py \
   --input "$INPUT_PATH" \

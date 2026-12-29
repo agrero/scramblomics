@@ -208,26 +208,30 @@ With a 15-minute shutdown reserve in a 48-hour job, that is approximately
 2,773,415 predictions. This is a capacity estimate; the job report gives the
 actual completed count and any pending work.
 
-Generate a production-sized sample, excluding the pilot ranks, then submit it
-on one four-GPU node. Set ``RUN_ROOT`` to the directory on the storage
-allocation with the needed capacity::
+The production wrapper now generates and tracks each sample itself. Set
+``CAMPAIGN_ROOT`` to a persistent shared directory on the storage allocation
+with the needed capacity::
 
-   python scripts/generate_ab42_triplet_permutations.py \
-       --output data/ab42-permutations-001.parquet \
-       --count 2773415 --seed 43 \
-       --exclude data/test-fixtures/ab42-triplet-pilot.parquet
+   CAMPAIGN_ROOT="/path/on/your/3TB/allocation/ab42-campaign" \
+       sbatch scripts/expanse_ab42_production.sbatch
 
-   INPUT_PATH="$PWD/data/ab42-permutations-001.parquet" \
-   RUN_ROOT="/path/on/your/3TB/allocation/ab42-run-001" \
-   sbatch scripts/expanse_ab42_production.sbatch
+On the first submission for a batch ID, the wrapper creates a 2,773,415-row
+Parquet under ``CAMPAIGN_ROOT/inputs/``. It excludes the pilot and all prior
+batch Parquets. The corresponding prediction ledger and shards go under
+``CAMPAIGN_ROOT/runs/``. Re-submit with the same campaign root and batch ID to
+resume unfinished work; the input and run root remain stable. To start the
+next sample, increment ``BATCH_ID`` (the default is 1). Batch IDs must be
+sequential so every earlier Parquet can be excluded. ``BATCH_SIZE`` can
+override the estimated count, and ``BASE_SEED`` controls the reproducible
+seed series. Keep ``BATCH_SIZE`` unchanged when resubmitting a batch ID; the
+wrapper checks the saved row count. The generator writes Parquet in bounded
+row groups.
 
-The production wrapper requests Expanse's ``gpu`` partition, four GPUs, and
-48 hours. It reserves the final 15 minutes for output publication,
-reconciliation, and reporting. Re-submit with the same input and ``RUN_ROOT``
-to resume unfinished work; the shared ledger skips completed and live-claimed
-sequences. Do not replace the input under an existing run root. To start a new
-sample after one is exhausted, generate another Parquet with every earlier
-sample passed through ``--exclude`` and use a new run root.
+The wrapper requests Expanse's ``gpu`` partition, four GPUs, and 48 hours. It
+reserves the final 15 minutes for output publication, reconciliation, and
+reporting. The generator runs at job startup, so its time also counts toward
+the allocation; the runner then uses the scheduled Slurm deadline to stop
+claiming work before the reserve.
 
 For a GPU-backed end-to-end check without preparing an input file, submit the
 smoke wrapper with a writable shared test root::
