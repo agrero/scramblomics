@@ -25,7 +25,10 @@ StructureRecord
 ``residue_names``, ``residue_indices``, and ``chain_ids`` must have exactly the
 same number of entries as the coordinates. ``plddt`` is optional and contains
 one value per unique chain/residue pair; ``ptm`` is optional and lies in
-``[0, 1]``.
+``[0, 1]``. For ESMFold predictions, coordinates contain all valid named
+heavy atoms; padded atom slots are not represented as coordinate rows.
+``ca_coordinates`` and ``backbone_coordinates`` derive residue-aligned CA and
+N/CA/C/O views, raising a validation error when a required atom is missing.
 
 Example::
 

@@ -118,6 +118,40 @@ class StructureRecord:
         """Return unique residue identities in their original atom order."""
         return tuple(dict.fromkeys(zip(self.chain_ids, self.residue_indices)))
 
+    def _atoms_by_residue(self) -> dict[tuple[str, int], dict[str, tuple[float, float, float]]]:
+        atoms: dict[tuple[str, int], dict[str, tuple[float, float, float]]] = {}
+        for coordinate, atom_name, chain_id, residue_index in zip(
+            self.coordinates, self.atom_names, self.chain_ids, self.residue_indices
+        ):
+            atoms.setdefault((chain_id, residue_index), {})[atom_name] = coordinate
+        return atoms
+
+    @property
+    def ca_coordinates(self) -> tuple[tuple[float, float, float], ...]:
+        """Return one CA coordinate per residue in residue order."""
+
+        atoms = self._atoms_by_residue()
+        missing = [key for key in self.residue_keys if "CA" not in atoms[key]]
+        if missing:
+            raise ValidationError(f"missing CA atom for residues: {missing}", field="coordinates")
+        return tuple(atoms[key]["CA"] for key in self.residue_keys)
+
+    @property
+    def backbone_coordinates(self) -> tuple[tuple[tuple[float, float, float], ...], ...]:
+        """Return N, CA, C, and O coordinates for each residue in that order."""
+
+        atom_order = ("N", "CA", "C", "O")
+        atoms = self._atoms_by_residue()
+        missing = [
+            (key, atom_name)
+            for key in self.residue_keys
+            for atom_name in atom_order
+            if atom_name not in atoms[key]
+        ]
+        if missing:
+            raise ValidationError(f"missing backbone atoms: {missing}", field="coordinates")
+        return tuple(tuple(atoms[key][atom_name] for atom_name in atom_order) for key in self.residue_keys)
+
 
 @dataclass(frozen=True, slots=True)
 class SequenceTrajectory:

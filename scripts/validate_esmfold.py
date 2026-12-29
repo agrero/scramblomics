@@ -26,6 +26,7 @@ import json
 import platform
 from pathlib import Path
 from time import perf_counter
+import traceback
 from typing import Iterable
 
 from protein_scramble import (
@@ -38,7 +39,6 @@ from protein_scramble import (
     read_fasta,
 )
 
-# debugging
 import sys
 
 
@@ -103,10 +103,6 @@ def run(args: argparse.Namespace) -> dict[str, object]:
     """Execute warm-up and timed inference, returning a JSON-ready report."""
 
     records = _records(args)
-    
-    print(f"DEBUG argv={sys.argv!r}", file=sys.stderr, flush=True)
-    print(f"DEBUG parsed devices={args.devices!r}", file=sys.stderr, flush=True)
-    
     devices = _devices(args.devices)
     settings = ESMFoldSettings(
         cache_dir=args.cache_dir,
@@ -169,41 +165,35 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--max-tokens", type=int, default=512)
     result.add_argument("--num-recycles", type=int, default=1)
     result.add_argument("--chunk-size", type=int, default=64)
-    result.add_argument("--precision", choices=("float16", "float32"), default="float16")
+    result.add_argument("--precision", choices=("float32",), default="float32")
     result.add_argument("--cache-dir", help="persistent Hugging Face cache directory")
     result.add_argument("--output", type=Path, default=Path("esmfold_validation.json"))
     return result
 
 
 def main() -> int:
-    
     """Run the validation and write the report."""
 
     args = parser().parse_args()
-    
     try: 
         report = run(args)
-    
+
         args.output.parent.mkdir(parents=True, exist_ok=True)
-    
+
         args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    
+
         print(json.dumps({key: report[key] for key in (
             "devices", "sequence_count", "success_count", "failure_count",
             "warmup_seconds", "measured_seconds", "sequences_per_hour",
             "residues_per_second",
         )}, indent=2))
-    
         print(f"Full report: {args.output}")
-    
+
         return 0 if report["failure_count"] == 0 else 2
 
     except Exception as exc:
-        
         print(f"ERROR: validation failed: {exc}", file=sys.stderr)
-        
         traceback.print_exc()
-
         return 1
 
 if __name__ == "__main__":

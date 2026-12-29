@@ -2,17 +2,13 @@
 
 from dataclasses import dataclass
 import multiprocessing as mp
+from queue import Empty
+import time
 from time import perf_counter
 from typing import Callable, Mapping, Protocol
 
 from .errors import ProcessingError
 from .models import PredictionManifestEntry, PredictionStatus, SequenceRecord, StructureRecord
-
-# DEBUG
-import sys
-import os
-import traceback
-
 
 @dataclass(frozen=True, slots=True)
 class PredictionBatch:
@@ -37,12 +33,20 @@ class ESMFoldSettings:
     num_recycles: int | None = None
     chunk_size: int | None = None
     precision: str = "float32"
+    revision: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.precision != "float32":
+            raise ValueError(
+                "Transformers 4.48.3 ESMFold requires float32 here; FP16 failed in pTM computation"
+            )
 
     def as_dict(self) -> dict[str, object]:
         """Return JSON-compatible settings for prediction manifests."""
 
         return {
             "model_name": self.model_name,
+            "revision": self.revision,
             "cache_dir": self.cache_dir,
             "num_recycles": self.num_recycles,
             "chunk_size": self.chunk_size,
@@ -63,30 +67,20 @@ def load_esmfold_model(settings: ESMFoldSettings, *, device: str) -> tuple[objec
         from transformers import AutoTokenizer, EsmForProteinFolding
     except ImportError as exc:
         raise RuntimeError("ESMFold loading requires torch and transformers") from exc
-    tokenizer = AutoTokenizer.from_pretrained(settings.model_name, cache_dir=settings.cache_dir)
-    model = EsmForProteinFolding.from_pretrained(settings.model_name, cache_dir=settings.cache_dir)
-    
-    # DEBUG 
-    print(
-            f"DEBUG model device={device!r}, "
-            f"type={type(device).__name__}, "
-            f"CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES')!r}",
-            file=sys.stderr,
-            flush=True,
+    tokenizer = AutoTokenizer.from_pretrained(
+        settings.model_name, cache_dir=settings.cache_dir, revision=settings.revision
+    )
+    model = EsmForProteinFolding.from_pretrained(
+        settings.model_name, cache_dir=settings.cache_dir, revision=settings.revision
     )
     
     device = torch.device(
         f"cuda:{device}" if str(device).isdigit() else device        
     )
-    print(f"DEBUG normalized device={device!r}", file=sys.stderr, flush=True)
 
     model.eval().to(device)
     if settings.chunk_size is not None and hasattr(model, "set_chunk_size"):
         model.set_chunk_size(settings.chunk_size)
-    if settings.precision in {"float16", "fp16"}:
-        model.to(dtype=torch.float16)
-    elif settings.precision in {"bfloat16", "bf16"}:
-        model.to(dtype=torch.bfloat16)
     return model, tokenizer
 
 
@@ -164,31 +158,40 @@ class PredictionWorker:
     def predict(self, records: list[SequenceRecord] | tuple[SequenceRecord, ...]) -> tuple[PredictionManifestEntry, ...]:
         """Predict records, splitting OOM batches and retaining per-record failures."""
 
-        results: dict[str, PredictionManifestEntry] = {}
-        for batch in self.batcher.batches(records):
-            self._predict_batch(batch.records, results)
-        return tuple(results[record.sequence_id] for record in records)
+        return self.predict_with_structures(records)[0]
 
-    def _predict_batch(self, records: tuple[SequenceRecord, ...], results: dict[str, PredictionManifestEntry]) -> None:
+    def predict_with_structures(
+        self, records: list[SequenceRecord] | tuple[SequenceRecord, ...]
+    ) -> tuple[tuple[PredictionManifestEntry, ...], dict[str, StructureRecord]]:
+        """Return prediction entries together with successful in-memory structures."""
+
+        results: dict[str, PredictionManifestEntry] = {}
+        structures: dict[str, StructureRecord] = {}
+        for batch in self.batcher.batches(records):
+            self._predict_batch(batch.records, results, structures)
+        ordered = tuple(results[record.sequence_id] for record in records)
+        return ordered, structures
+
+    def _predict_batch(
+        self,
+        records: tuple[SequenceRecord, ...],
+        results: dict[str, PredictionManifestEntry],
+        structures_out: dict[str, StructureRecord],
+    ) -> None:
         started = perf_counter()
         try:
             structures = self.predictor.predict_batch(records, self.device)
         except Exception as exc:
-                        
             if (
                 isinstance(exc, RuntimeError)
                 and "out of memory" in str(exc).lower()
                 and len(records) > 1
             ):
                 midpoint = len(records) // 2
-                self._predict_batch(records[:midpoint], results)
-                self._predict_batch(records[midpoint:], results)
+                self._predict_batch(records[:midpoint], results, structures_out)
+                self._predict_batch(records[midpoint:], results, structures_out)
                 return
 
-            traceback_text = traceback.format_exc()
-            print(traceback_text, file=sys.stderr, flush=True)
-            error_message = f"{exc}\n{traceback_text}"
-            
             for record in records:
                 results[record.sequence_id] = PredictionManifestEntry(
                     record.sequence_id,
@@ -210,6 +213,7 @@ class PredictionWorker:
                     metadata={"device": self.device, **self.model_settings},
                 )
             else:
+                structures_out[record.sequence_id] = structures[record.sequence_id]
                 results[record.sequence_id] = PredictionManifestEntry(
                     record.sequence_id,
                     PredictionStatus.SUCCESS,
@@ -233,6 +237,7 @@ class ESMFoldPredictor:
         device: str,
         tokenizer: object | None = None,
         num_recycles: int | None = None,
+        model_settings: Mapping[str, object] | None = None,
     ) -> None:
         self.device = device
         if model_loader is None:
@@ -243,12 +248,18 @@ class ESMFoldPredictor:
         else:
             self.model, self.tokenizer = loaded, tokenizer
         self.num_recycles = num_recycles
+        self.model_settings = dict(model_settings or {})
 
     @classmethod
     def from_pretrained(cls, settings: ESMFoldSettings, *, device: str) -> "ESMFoldPredictor":
         """Construct a predictor using the standard cached Hugging Face loader."""
 
-        return cls(lambda: load_esmfold_model(settings, device=device), device=device, num_recycles=settings.num_recycles)
+        return cls(
+            lambda: load_esmfold_model(settings, device=device),
+            device=device,
+            num_recycles=settings.num_recycles,
+            model_settings=settings.as_dict(),
+        )
 
     def predict_batch(self, records: tuple[SequenceRecord, ...], device: str) -> Mapping[str, StructureRecord]:
         """Run the injected model adapter; concrete tensor conversion is backend-specific."""
@@ -270,7 +281,7 @@ class ESMFoldPredictor:
         tokens = {key: value.to(device) for key, value in tokens.items()}
         with torch.inference_mode():
             output = self.model(**tokens, num_recycles=self.num_recycles)
-        return _structures_from_esmfold_output(records, output)
+        return _structures_from_esmfold_output(records, output, model_metadata=self.model_settings)
 
 
 _THREE_LETTER = {
@@ -279,6 +290,12 @@ _THREE_LETTER = {
     "M": "MET", "N": "ASN", "P": "PRO", "Q": "GLN", "R": "ARG",
     "S": "SER", "T": "THR", "V": "VAL", "W": "TRP", "Y": "TYR", "X": "UNK",
 }
+_ATOM37_NAMES = (
+    "N", "CA", "C", "CB", "O", "CG", "CG1", "CG2", "OG", "OG1", "SG", "CD",
+    "CD1", "CD2", "ND1", "ND2", "OD1", "OD2", "SD", "CE", "CE1", "CE2",
+    "CE3", "NE", "NE1", "NE2", "OE1", "OE2", "CH2", "NH1", "NH2", "OH",
+    "CZ", "CZ2", "CZ3", "NZ", "OXT",
+)
 
 
 def _output_value(output: object, name: str) -> object:
@@ -289,41 +306,78 @@ def _output_value(output: object, name: str) -> object:
     return getattr(output, name)
 
 
-def _last_recycle(positions):
-    """Normalize ESMFold positions to ``(batch, residues, atoms, xyz)``."""
+def _final_structure_positions(positions):
+    """Select the final ESMFold structure-module iteration.
+
+    Transformers 4.48.3 stacks structure-module iterations first, yielding
+    ``(iterations, batch, residues, atom14, xyz)``.
+    """
 
     if positions.ndim == 5:
-        positions = positions[:, -1]
+        positions = positions[-1]
     if positions.ndim != 4 or positions.shape[-1] != 3:
         raise ProcessingError("unexpected ESMFold position tensor shape")
     return positions
 
 
 def _structures_from_esmfold_output(
-    records: tuple[SequenceRecord, ...], output: object
+    records: tuple[SequenceRecord, ...], output: object, *, model_metadata: Mapping[str, object] | None = None
 ) -> dict[str, StructureRecord]:
-    """Convert model output to CA-only structure records with confidence."""
+    """Convert final ESMFold atom14 positions into packed atom37 records.
 
-    positions = _last_recycle(_output_value(output, "positions"))
+    The version-pinned Hugging Face output represents coordinates as atom14
+    and supplies an atom37-to-atom14 mapping and atom37 existence mask. Those
+    are used to produce named, valid heavy atoms only; padded atom slots are
+    removed from the domain record rather than treated as coordinates.
+    """
+
+    positions = _final_structure_positions(_output_value(output, "positions"))
+    try:
+        atom37_to_atom14 = _output_value(output, "residx_atom37_to_atom14")
+        atom37_exists = _output_value(output, "atom37_atom_exists")
+    except (AttributeError, KeyError) as exc:
+        raise ProcessingError("ESMFold output is missing atom37 mapping or existence mask") from exc
+    if atom37_to_atom14.ndim != 3 or atom37_exists.ndim != 3:
+        raise ProcessingError("unexpected ESMFold atom mapping or mask tensor shape")
+    if atom37_to_atom14.shape != atom37_exists.shape:
+        raise ProcessingError("ESMFold atom mapping and mask shapes do not match")
+    if positions.shape[:2] != atom37_to_atom14.shape[:2] or positions.shape[0] != len(records):
+        raise ProcessingError("ESMFold atom output batch/length does not match sequences")
+    if atom37_to_atom14.shape[-1] != 37 or positions.shape[-2] != 14:
+        raise ProcessingError("unexpected ESMFold atom14/atom37 dimensions")
     plddt = _output_value(output, "plddt") if (hasattr(output, "plddt") or isinstance(output, Mapping) and "plddt" in output) else None
     ptm = _output_value(output, "ptm") if (hasattr(output, "ptm") or isinstance(output, Mapping) and "ptm" in output) else None
     structures = {}
     for index, record in enumerate(records):
         length = len(record.sequence)
-        tensor = positions[index]
-        if tensor.shape[0] == length:
-            ca = tensor[:length, 1]
-        elif tensor.shape[1] == length:
-            ca = tensor[1, :length]
-        else:
+        if positions.shape[1] < length or atom37_to_atom14.shape[1] < length:
             raise ProcessingError("ESMFold output length does not match sequence", record_id=record.sequence_id)
-        coordinates = tuple(tuple(float(value) for value in row) for row in ca.detach().cpu().numpy())
+        atom_map = atom37_to_atom14[index, :length].long()
+        exists = atom37_exists[index, :length].bool()
+        residue_positions = positions[index, :length]
+        expanded = residue_positions.gather(1, atom_map.unsqueeze(-1).expand(-1, -1, 3))
+        exists_cpu = exists.detach().cpu()
+        valid_residue_atom_indices = exists_cpu.nonzero(as_tuple=False).tolist()
+        valid_coordinates = expanded.detach().float().cpu()[exists_cpu].tolist()
+        coordinates = tuple(tuple(float(value) for value in xyz) for xyz in valid_coordinates)
+        atom_names = tuple(_ATOM37_NAMES[atom_index] for _, atom_index in valid_residue_atom_indices)
+        residue_names = tuple(
+            _THREE_LETTER.get(record.sequence[residue_index], "UNK")
+            for residue_index, _ in valid_residue_atom_indices
+        )
+        residue_indices = tuple(residue_index + 1 for residue_index, _ in valid_residue_atom_indices)
+        chain_ids = ("A",) * len(valid_residue_atom_indices)
+
         confidence = ()
         if plddt is not None:
-            ca_scores = plddt[index, :length, 1].detach().float().cpu()
+            if plddt.ndim == 3:
+                ca_scores = plddt[index, :length, 1].detach().float().cpu()
+            elif plddt.ndim == 2:
+                ca_scores = plddt[index, :length].detach().float().cpu()
+            else:
+                raise ProcessingError("unexpected ESMFold pLDDT tensor shape", record_id=record.sequence_id)
             scale = 100.0 if ca_scores.max().item() <= 1.0 else 1.0
             confidence = tuple((ca_scores * scale).tolist())
-            
         score = None
         if ptm is not None:
             value = ptm[index] if getattr(ptm, "ndim", 0) else ptm
@@ -332,13 +386,18 @@ def _structures_from_esmfold_output(
             structure_id=record.sequence_id,
             sequence_id=record.sequence_id,
             coordinates=coordinates,
-            atom_names=("CA",) * length,
-            residue_names=tuple(_THREE_LETTER.get(residue, "UNK") for residue in record.sequence),
-            residue_indices=tuple(range(1, length + 1)),
-            chain_ids=("A",) * length,
+            atom_names=atom_names,
+            residue_names=residue_names,
+            residue_indices=residue_indices,
+            chain_ids=chain_ids,
             plddt=confidence,
             ptm=score,
-            metadata={"backend": "esmfold"},
+            metadata={
+                "backend": "esmfold",
+                "atom_representation": "atom37",
+                "padded_atoms_removed": True,
+                **dict(model_metadata or {}),
+            },
         )
     return structures
 
@@ -358,7 +417,8 @@ def _gpu_worker_loop(device, predictor_factory, max_tokens, model_settings, inpu
             return
         task_id, records = task
         try:
-            output_queue.put((task_id, worker.predict(records)))
+            entries, structures = worker.predict_with_structures(records)
+            output_queue.put((task_id, entries, structures))
         except Exception as exc:  # process boundary must return task context
             output_queue.put((task_id, tuple(PredictionManifestEntry(
                 record.sequence_id,
@@ -366,7 +426,7 @@ def _gpu_worker_loop(device, predictor_factory, max_tokens, model_settings, inpu
                 error_type=type(exc).__name__,
                 error_message=str(exc),
                 metadata={"device": device, **model_settings},
-            ) for record in records)))
+            ) for record in records), {}))
 
 
 class GPUWorkerPool:
@@ -392,10 +452,21 @@ class GPUWorkerPool:
         self._task_id = 0
 
     def predict(self, records: list[SequenceRecord] | tuple[SequenceRecord, ...]) -> tuple[PredictionManifestEntry, ...]:
-        """Distribute tasks round-robin and return results in input order."""
+        """Distribute tasks round-robin and return entries in input order."""
+
+        return self.predict_with_structures(records)[0]
+
+    def predict_with_structures(
+        self,
+        records: list[SequenceRecord] | tuple[SequenceRecord, ...],
+        *,
+        timeout_seconds: float | None = None,
+    ) -> tuple[tuple[PredictionManifestEntry, ...], dict[str, StructureRecord]]:
+        """Distribute tasks and return entries plus successful structure records."""
 
         if not records:
-            return ()
+            return (), {}
+        deadline = None if timeout_seconds is None else time.monotonic() + timeout_seconds
         shards = [tuple(records[index::len(self.input_queues)]) for index in range(len(self.input_queues))]
         task_ids = []
         for worker_index, shard in enumerate(shards):
@@ -406,12 +477,28 @@ class GPUWorkerPool:
             task_ids.append(task_id)
             self.input_queues[worker_index].put((task_id, shard))
         returned: dict[str, PredictionManifestEntry] = {}
+        structures: dict[str, StructureRecord] = {}
         for _ in task_ids:
-            task_id, results = self.output_queue.get()
+            while True:
+                timeout = 1.0 if deadline is None else min(1.0, max(0.0, deadline - time.monotonic()))
+                if deadline is not None and timeout <= 0:
+                    self._terminate_workers()
+                    raise TimeoutError("prediction batch exceeded its remaining job time")
+                try:
+                    message = self.output_queue.get(timeout=timeout)
+                    break
+                except Empty:
+                    dead = [process for process in self.processes if not process.is_alive()]
+                    if dead:
+                        details = ", ".join(f"pid={process.pid}, exitcode={process.exitcode}" for process in dead)
+                        self._terminate_workers()
+                        raise RuntimeError(f"GPU prediction worker exited before returning its task ({details})")
+            task_id, results, batch_structures = message
             if task_id not in task_ids:
                 raise RuntimeError("GPU worker returned an unexpected task")
             returned.update({result.record_id: result for result in results})
-        return tuple(returned[record.sequence_id] for record in records)
+            structures.update(batch_structures)
+        return tuple(returned[record.sequence_id] for record in records), structures
 
     def close(self) -> None:
         """Stop child workers and release their queues."""
@@ -422,9 +509,19 @@ class GPUWorkerPool:
             process.join(timeout=30)
             if process.is_alive():
                 process.terminate()
+                process.join(timeout=5)
         self.output_queue.close()
         for queue in self.input_queues:
             queue.close()
+
+    def _terminate_workers(self) -> None:
+        """Stop workers after a timeout or worker failure without blocking."""
+
+        for process in self.processes:
+            if process.is_alive():
+                process.terminate()
+        for process in self.processes:
+            process.join(timeout=5)
 
     def __enter__(self) -> "GPUWorkerPool":
         return self

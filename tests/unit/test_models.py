@@ -35,6 +35,28 @@ def test_structure_record_rejects_mismatched_atom_metadata():
         StructureRecord("s", "q", ((1.0, 2.0, 3.0),), ("CA", "CB"), ("ALA",), (1,), ("A",))
 
 
+def test_full_atom_structure_record_derives_ca_and_backbone_views():
+    atom_names = ("N", "CA", "C", "O", "CB") * 2
+    coordinates = tuple((float(index), float(index + 1), float(index + 2)) for index in range(len(atom_names)))
+    record = StructureRecord(
+        "s", "q", coordinates, atom_names, ("ALA",) * 5 + ("GLY",) * 5,
+        (1,) * 5 + (2,) * 5, ("A",) * 10,
+    )
+
+    assert record.ca_coordinates == (coordinates[1], coordinates[6])
+    assert record.backbone_coordinates == (
+        (coordinates[0], coordinates[1], coordinates[2], coordinates[3]),
+        (coordinates[5], coordinates[6], coordinates[7], coordinates[8]),
+    )
+
+
+def test_structure_record_backbone_view_reports_missing_atoms():
+    record = StructureRecord("s", "q", ((1, 2, 3),), ("CA",), ("ALA",), (1,), ("A",))
+    assert record.ca_coordinates == ((1.0, 2.0, 3.0),)
+    with pytest.raises(ValidationError, match="missing backbone atoms"):
+        _ = record.backbone_coordinates
+
+
 def test_trajectory_record_preserves_ordered_path():
     record = SequenceTrajectory("start", "target", ("start", "mid", "target"), (2, 1, 0))
     assert record.path == ("start", "mid", "target")

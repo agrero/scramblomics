@@ -56,7 +56,7 @@ Every persisted result needs:
 
 ## Storage philosophy
 
-Use lossless `float32` coordinates initially. Store backbone coordinates separately from optional full-atom coordinates. Use Zarr for array data and Parquet for metadata, manifests, confidence scores, and derived annotations.
+Use lossless `float32` full-atom coordinates as canonical prediction data. Store atom names and residue identities alongside coordinates; consume ESMFold padding masks while packing valid atoms rather than persisting padding as fake atoms. Derive CA and backbone views for analyses. Use Zarr for array data and Parquet for metadata, manifests, confidence scores, and derived annotations.
 
 Use chunking based on the actual access pattern:
 

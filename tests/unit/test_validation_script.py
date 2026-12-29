@@ -20,10 +20,10 @@ def test_validation_panel_is_deterministic_and_spans_lengths():
     assert records == validation_panel((4, 9))
 
 
-def test_validation_parser_defaults_to_v100_safe_settings():
+def test_validation_parser_defaults_to_pinned_float32_settings():
     args = parser().parse_args([])
     assert args.devices == "auto"
     assert args.max_tokens == 512
-    assert args.precision == "float16"
+    assert args.precision == "float32"
     assert args.num_recycles == 1
     assert args.chunk_size == 64

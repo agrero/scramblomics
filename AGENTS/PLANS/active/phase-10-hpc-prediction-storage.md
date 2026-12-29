@@ -27,9 +27,9 @@ Already described in project plans/design:
 - PDB/mmCIF as selected, on-demand exports, not permanent prediction files.
 - No overwriting completed predictions (`AGENTS/AGENTS.md`).
 
-Implemented today:
+Implemented before this phase:
 
-- `ESMFoldPredictor` converts model output to one CA coordinate per residue in
+- `ESMFoldPredictor` converted model output to one CA coordinate per residue in
   `src/protein_scramble/prediction.py`.
 - `PredictionWorker` batches, retries OOMs by splitting, and returns manifest
   entries, but has no persistence or wall-time budget.
@@ -49,9 +49,11 @@ Implemented today:
 ## Agreed direction from user feedback
 
 - Avoid requiring a database service. Start with files under one configurable
-  run root, intended to be `/data/<project-or-run>/` on the production host.
-  The current development machine is not that host, so implementation and
-  tests must accept an explicit root path rather than assume `/data` exists.
+  shared run root. Expanse examples use the project Lustre layout
+  `/expanse/lustre/projects/<slurm-account>/<user>/...` after confirming
+  write access; `/data` is not available to this user and must not be assumed.
+  The development machine is not Expanse, so implementation and tests accept
+  an explicit root path.
 - There are approximately 3.8 million input sequences. A job can run for up
   to 48 hours. Read the Slurm deadline and reserve time for orderly output
   publication, ledger reconciliation, and shutdown.
@@ -117,40 +119,43 @@ Implemented today:
 
 This proposal makes the storage discussion concrete; it is not a finalized
 schema. All data lives under one configured parent, for example
-`/data/scramblomics/<run-name>/` on the production host:
+`/expanse/lustre/projects/<slurm-account>/<user>/scramblomics/<run-name>/` on
+Expanse after verifying the location and its quotas:
 
 ```text
-/data/scramblomics/<run-name>/
+/expanse/lustre/projects/<slurm-account>/<user>/scramblomics/<run-name>/
   inputs/
     sequences.parquet                 # stable IDs and sequences
   ledger/
-    state-000.parquet                 # bounded ledger partition
-    state-001.parquet
-    ...                               # no per-sequence files
+    sequence-state.bin                # fixed-width row per input sequence
+    ledger.json                       # fingerprint, job registry, cursors
+    retry-queue.bin                   # append-only sequence indexes
+    errors.jsonl                      # per-attempt errors
     coordination.lock                # short-lived coordination primitive, if needed
   structures/
-    shard-job-<slurm-job-id>-000.zarr # many structures per shard
-    shard-job-<slurm-job-id>-001.zarr # optional additional shard
+    job-<slurm-job-id>-<token>.zarr   # appendable, single-writer job shard
   reports/
     job-<slurm-job-id>.json           # run summary and unfinished work
   maintenance/
     compaction-report-<timestamp>.json
 ```
 
-The ledger/catalog maps each sequence ID to status, attempt count, current
-owner, timestamps, output shard and structure offset, and latest error. Under
+The fixed-width ledger maps each stable input-order row to status, attempt
+count, current owner, output shard and structure offset, and latest error
+location. Under
 the coordination protocol, a job claims a bounded set, writes structures to
 its own shard, safely publishes the output, then marks those IDs successful.
 The ledger is authoritative only after output commit. An audit compares ledger
-rows to shard contents. The exact ledger format remains open: Parquet alone is
-not a concurrent transaction mechanism, so updates need a proven short-lived
-lock/single-writer protocol or immutable-partition publication.
+rows to shard contents. The implemented ledger uses fixed-width memory-mapped
+state and a short exclusive-create lock; it does not update a Parquet ledger.
+The local concurrency probe passed, and the user reports the two-job SDSC
+claim probe passed with disjoint claims.
 
-At approximately 3.8 million sequences, the layout groups records into
-bounded partitions and shards. One shard per job is the simplest first option;
-multiple shards per job may limit shard size and recovery cost. A separate
-compaction operation can later combine small shards and update the catalog
-safely.
+At approximately 3.8 million sequences, the ledger uses one fixed-width row
+per input sequence and each job owns one appendable shard. Revisit shard
+subdivision only if Expanse measurements show excessive chunk/file counts or
+recovery cost. A separate compaction operation can later combine shards and
+update the catalog safely.
 
 ## Proposed implementation sequence
 
@@ -239,6 +244,9 @@ Add focused tests for the new behavior, including:
 - Selective reads do not load unrelated structure coordinates.
 - A partial/interrupted shard is not reported as a successful prediction.
 - Concurrent claimers never own the same sequence claim.
+- Two complete prediction runners racing over one shared backlog finish all
+  synthetic work without duplicate predictions, with both job shard audits and
+  the final run audit clean.
 - Successful and live-claimed IDs are skipped; claims from completed/failed
   jobs are recoverable under policy.
 - A job stops claiming before the Slurm deadline reserve and reports
@@ -263,6 +271,11 @@ For the first coordination-probe increment, add `tests/integration/test_filesyst
 - `test_claim_probe_lock_timeout_is_reported`
 - `test_claim_probe_checkin_rejects_claim_owned_by_another_worker`
 
+For the model-conversion increment, cover
+`test_esmfold_output_expands_all_valid_atom37_coordinates_and_confidence`,
+`test_full_atom_structure_record_derives_ca_and_backbone_views`, and
+`test_structure_record_backbone_view_reports_missing_atoms`.
+
 ## Acceptance criteria
 
 - Independent single-node jobs repeatedly drain a shared backlog without
@@ -285,18 +298,107 @@ For the first coordination-probe increment, add `tests/integration/test_filesyst
 
 ## Open questions
 
-- Which SDSC filesystem path under `/data` will hold the run root, and what
-  atomicity/visibility guarantees does it provide? Use a configurable
-  substitute path on the current development host.
+- Which shared writable path will hold the production run root, and what
+  capacity/quota limits apply? The probe's `.claim-probe-test` subdirectory
+  was used successfully according to the user's SDSC run, but its filesystem
+  class was not recorded. Production output should use an explicitly
+  configured Lustre location with byte and inode quotas captured.
 - What is the structure-size distribution and what file-count/quota limits
-  apply for approximately 3.8 million sequences?
-- Should the initial policy use one shard per Slurm job or fixed
-  sequence-count/byte-size shards within each job?
-- What initial retry count/backoff and distinct-sequence failure threshold
-  should be used?
-- Does Transformers 4.48.3 on Expanse expose atom14 positions and masks in the
-  expected form, and should canonical storage preserve atom14 plus mapping or
-  expand to atom37 plus mask?
+  apply for approximately 3.8 million sequences? Run
+  ``scripts/profile_sequence_input.py`` on the stable dataset to collect its
+  length distribution; the dataset-specific report and SDSC quota values are
+  still outstanding. No production input file is present in this checkout.
+- Revisit one-shard-per-job only if observed chunk/file counts or recovery cost
+  on Expanse show a need for fixed-size subshards.
+- Current retry/health defaults are two attempts per sequence and eight
+  failures within 300 seconds; tune after representative GPU runs.
+- Validate the actual pinned FP32 prediction runner on an Expanse V100. Its
+  full GPU path has now passed locally on an A6000, but the target GPU and
+  cluster filesystem still need deployment validation.
+
+## Remaining Expanse evidence to collect
+
+The local implementation and tests are complete enough for these deployment
+checks. Keep each probe root separate from production data. Record command
+output and the Slurm job IDs in this plan after the SDSC run.
+
+1. **Profile the stable production input.** From the pulled repository checkout
+   and activated environment, run:
+
+   .. code-block:: console
+
+      PROJECT_ROOT="/expanse/lustre/projects/utk154/$USER"
+      INPUT_PATH="$PROJECT_ROOT/sequences.parquet" sbatch scripts/expanse_sequence_profile.sbatch
+
+   The CPU-only wrapper uses Expanse's single-node ``shared`` partition and
+   writes JSON to ``sequence-profile-<job-id>.out`` in the submit directory.
+   Save the fields ``sequence_count``, ``total_residues``, min/max/mean,
+   p50/p90/p95/p99 lengths, and ``sequences_longer_than_batch_budget``. The
+   long sequences are not truncated. Also record the configured run-root path,
+   available project quota, and the source of that quota value. From the
+   shared filesystem, capture the user's Lustre quota. If the project group
+   has a quota, capture that too. Submit the quota wrapper against the existing
+   project root; it writes the filesystem type and byte/inode output to its
+   Slurm ``.out`` file:
+
+   ```console
+   QUOTA_PATH="$PROJECT_ROOT" sbatch scripts/expanse_storage_quota_probe.sbatch
+   QUOTA_PATH="$PROJECT_ROOT" PROJECT_GROUP="$PROJECT_GROUP" sbatch scripts/expanse_storage_quota_probe.sbatch
+   ```
+
+   Set ``PROJECT_GROUP`` to the Unix group that owns the allocation before
+   running the group command; omit it if SDSC has not assigned a group quota.
+
+2. **Check Zarr publication and selective reads on the shared filesystem.**
+   Choose a new writable probe root, then submit write and read jobs with the
+   same settings and shard path:
+
+   .. code-block:: console
+
+      ZARR_PROBE_ROOT="/expanse/lustre/projects/utk154/$USER/phase10-zarr-probe"
+      ZARR_PROBE_ROOT="$ZARR_PROBE_ROOT" sbatch scripts/expanse_zarr_storage_probe.sbatch
+      ZARR_PROBE_ROOT="$ZARR_PROBE_ROOT" PROBE_MODE=read sbatch scripts/expanse_zarr_storage_probe.sbatch
+
+   The write job must finish before submitting the read job. Keep both output
+   files. Confirm the read reports ``coordinate_dtype: float32`` and checks
+   rows 0, 500, and 999 (the default 1,000-record probe). Record path class,
+   job IDs, file count, bytes, and write/read elapsed seconds. Use identical
+   ``PROBE_RECORDS``, ``PROBE_RESIDUES``, and ``PROBE_BATCH_SIZE`` values if
+   overriding defaults. The wrapper requests the Lustre feature and the output
+   file count should be compared with the applicable user/group inode limit.
+
+3. **Run the real prediction entry point on a V100.** Submit into a writable
+   shared test root:
+
+   .. code-block:: console
+
+      PROJECT_ROOT="/expanse/lustre/projects/utk154/$USER"
+      BASE_RUN_ROOT="$PROJECT_ROOT/phase10-smokes" sbatch scripts/expanse_esmfold_prediction_smoke.sbatch
+
+   Keep the ``.out`` and ``.err`` files and the job-specific run root. Confirm
+   the output identifies a V100 and the pinned environment versions, the
+   production CLI reports two completed sequences with no terminal failures,
+   and the independent audit reports ``ok: true`` with two successful
+   locations. Record the job ID and elapsed time.
+
+4. **Recheck concurrent checkout evidence if the earlier output is no longer
+   available.** The user reported two overlapping SDSC probe jobs with unique
+   claims and all IDs checked in. If repeating it, use one shared writable
+  ``CLAIM_PROBE_ROOT`` on a writable Lustre path, submit the helper twice
+   without ``--reset``, and retain both ``.out`` files and JSON reports. The
+   two reports should show disjoint claims and the completed ledger should
+   have zero pending/claimed IDs. Capture start and end timestamps if scheduler
+   overlap is being claimed.
+
+### Acceptance evidence record
+
+| Check | Evidence to record | Status |
+| --- | --- | --- |
+| Local implementation | Pinned suite: 136 passed, 1 skipped; real ESMFold integration: 2 passed; docs, compilation, wrapper syntax, and diff checks pass | Verified locally |
+| Sequence profile and quota | JSON report, shared path, Lustre byte and inode quota output | Awaiting SDSC input/path |
+| Shared Zarr write/read | Both Slurm outputs, path class, file/byte counts and timings | Awaiting SDSC run |
+| V100 prediction smoke | Slurm outputs, GPU/version line, runner report and independent audit | Awaiting SDSC run |
+| Shared claim probe | User-reported pass; target path class and reports/job IDs | Behavior reported passed; Lustre path unconfirmed |
 
 ## Progress
 
@@ -305,8 +407,182 @@ For the first coordination-probe increment, add `tests/integration/test_filesyst
 - Added `scripts/expanse_filesystem_claim_probe.sbatch` for two-job testing on
   Expanse `gpu-debug`, plus a guide covering the shared root and submission.
 - A local four-process probe and a manual two-invocation concurrent probe
-  passed on the development filesystem. The target SDSC shared-filesystem
-  validation remains outstanding and is still the gate before dependent work.
-- Added GPU-free integration tests and the probe guide. The integration test
-  file could not be run in this environment because `pytest` is not installed;
-  direct CLI smoke runs passed with Python 3.
+  passed on the development filesystem. The user reports two overlapping
+  SDSC `gpu-debug` jobs passed with disjoint claims and all IDs checked in;
+  the exact probe-root filesystem class was not recorded, so the behavior is
+  user-reported but the target Lustre filesystem gate is not yet verified.
+- Added GPU-free integration tests and the probe guide. Local CLI smoke runs
+  and checkout integration tests pass.
+- Inspected the Transformers 4.48.3 model source: positions are stacked with
+  structure-module iteration first; output includes atom14 positions,
+  atom37-to-atom14 mapping, atom37 existence mask, per-atom pLDDT, and pTM.
+- Updated the ESMFold adapter to select the final iteration and retain all
+  valid atom37 heavy atoms in `StructureRecord`; packed atom names and residue
+  identities make removed padding explicit. Focused ESMFold/model tests pass
+  in the local `protein_scramble` environment, though that environment's
+  Transformers/Torch versions differ from the Expanse pins.
+- Added optional Hugging Face revision tracking to `ESMFoldSettings` and
+  derived CA/backbone coordinate accessors to `StructureRecord`. Updated the
+  design and prediction/schema documentation to make full-atom coordinates the
+  canonical representation.
+- Full local suite: 100 passed, 1 optional real-ESMFold test skipped. Strict
+  Sphinx build succeeded; Sphinx emitted dependency deprecation warnings.
+- Added appendable job-owned Zarr shards with packed full-atom coordinates,
+  variable-length offsets, selective row reads, and recovery of coordinate or
+  metadata tails that were written before a committed index row. Batch appends
+  commit metadata with one fsync per prediction batch rather than one fsync per
+  structure. Unit tests cover full-atom round trips and interrupted batch-tail
+  recovery.
+- Added the fixed-width shared prediction ledger with input fingerprinting,
+  atomic bounded claims, retry events, deadlines, clean claim release, and
+  expired-job claim reclamation. The ledger tests include concurrent claimers
+  and prove no duplicate successful claims locally.
+- Added ``PredictionWorker.predict_with_structures`` and the matching pool
+  method so the job coordinator receives the structures after prediction.
+- Added the single-node job runner, Expanse Slurm wrapper, machine-readable job
+  report, and independent ledger-to-shard audit. A mocked end-to-end test
+  covers claim, prediction, shard commit, ledger completion, and audit. Each
+  job also runs a scoped audit of its own shard during shutdown and includes
+  that result in its report.
+- Added optional audit repair for the crash window between shard append and
+  ledger check-in. It adopts a uniquely matching structure only after its
+  producing job is finished or deadline-expired; duplicate IDs remain audit
+  errors. Repair refuses to overwrite a sequence claim held by another live
+  job.
+- The GPU pool now detects child-process exit instead of waiting indefinitely
+  and accepts a prediction timeout. The runner spends only the pre-reserve
+  prediction budget on a claimed batch, terminates workers if that budget is
+  exhausted, releases unfinished claims, and writes a report on both normal
+  and exception exits.
+- Shard rows and successful ledger check-ins now commit in batches, reducing
+  synchronous metadata fsyncs from one per structure to one per prediction
+  batch. Claims default to 128 sequence IDs per transaction to avoid hundreds
+  of thousands of lock/fsync cycles over the full input; the value is
+  configurable. A 50,000-sequence synthetic audit test checks stored successes
+  and compressed unfinished ranges.
+- Added shard compaction with a durable input-index-to-row mapping and a
+  two-phase ledger publication. Old source shards remain active until the
+  compacted shard is fully written and ledger locations are switched; a
+  publication interrupted after its prepare state can be resumed. Prediction
+  jobs cannot register while compaction is active. Tests cover 1,000 rows and
+  an injected interruption between ledger state repointing and catalog finish.
+- Job-scoped audits read at most 256 full structures at once, obey the job's
+  remaining shutdown reserve, and inspect only that job's shard. The separate
+  all-shard audit also reads coordinate rows in bounded batches.
+- Added explicit stale-lock recovery tied to a confirmed Slurm job ID and a
+  recovery marker that blocks concurrent ledger operations during removal.
+- Added scheduler reconciliation at job startup. Existing claims are requeued
+  immediately only when ``sacct`` reports a terminal job state; unavailable or
+  delayed scheduler data leaves claims protected until deadline plus grace.
+- Added a GPU-free, two-job Zarr storage probe with a CPU ``shared`` partition
+  wrapper. The local write/read smoke test
+  passed; on Expanse, run the write mode and then read mode from separate jobs
+  on the same shared shard path and record file count, bytes, and visibility.
+  The synthetic default is 1,000 structures of 200 alanine residues with five
+  heavy atoms each; both write and read modes report record count, file count,
+  bytes, and elapsed time. Local default-scale write/reopen/selective-read
+  passed: 1,000 records, 130 files, 19,601,003 bytes; write took 2.71 seconds
+  and read verification took 0.75 seconds on the development filesystem.
+- Aligned the Expanse prediction and Zarr probe wrappers with the repository's
+  ``scramblomics`` environment and existing module setup (``gpu`` and
+  ``slurm``). Both now print host/job/environment details; the prediction
+  wrapper also prints GPU visibility and the active Torch, Transformers, and
+  Zarr versions so a failed cluster run is diagnosable from its Slurm output.
+- Removed temporary device and traceback debug prints from ESMFold prediction;
+  sequence-level error type and message remain available in the job report.
+- Cleaned the existing standalone GPU validation script's temporary device
+  debug output and fixed its failure handler to import ``traceback`` before
+  printing an inference failure.
+- Changed Parquet sequence input to indexed Arrow-batch reads with a bounded
+  cache. Large single-row-group files no longer force the runner to load the
+  entire input table into Python memory; added coverage for stable random
+  access and the cache bound.
+- Capped shutdown audit time so it preserves a report/cleanup margin before
+  the Slurm deadline; the margin is at least five seconds and scales to 20%
+  of the configured reserve up to one minute. Startup reconciliation preserves
+  the configured prediction reserve. Focused tests cover both budgets.
+- Persisted a pending-audit marker when a runner finishes or a scheduler
+  confirms that a shard owner has ended. New jobs reconcile those terminal
+  shards before registration, and already-running jobs pause new claims while
+  reconciliation is pending. Unresolved mismatches block new claims. Tests
+  cover the append/check-in interruption window and both gates.
+- Added a streaming sequence-input profiler for count, total residues, and
+  length percentiles; it reports how many sequences exceed the token batching
+  budget and explicitly indicates that these sequences are not truncated.
+- Built an isolated environment directly from ``environment.yml`` with
+  PyTorch 2.5.1+cu121 and Transformers 4.48.3. Both real ESMFold integration
+  tests pass on the local A6000. The actual pinned FP32 prediction entry point
+  predicted two tiny FASTA records, committed them to Zarr, and passed its
+  ledger-to-shard audit; stored structures had 70 and 71 atoms with nine
+  derived CA coordinates each. An actual FP16 runner attempt failed inside
+  Transformers' pTM ``compute_tm`` with an empty argmax; production defaults
+  now use FP32, consistent with the repository's V100 validation wrapper.
+  The entry point and Slurm wrapper now also default to one recycle and chunk
+  size 64, matching V100 validation. FP16/BF16 settings are rejected explicitly
+  on the pinned runtime.
+- The failed FP16 smoke report exposed that the CLI returned success despite
+  terminal ledger failures. It now exits nonzero after writing the report when
+  terminal failures remain or the shard audit is not clean; ordinary deadline
+  stops with resumable pending work stay successful.
+- Added ``scripts/retry_failed_predictions.py`` to requeue terminal sequence
+  failures intentionally before a later job. The ledger refuses this operation
+  during compaction or while any terminal shard reconciliation is pending.
+- Exercised the retry command end to end on the pinned GPU: requeued two
+  terminal failures from the observed FP16 failure, reran them with FP32 in a
+  second job, and confirmed an all-shard audit reports two successes with no
+  missing, orphan, or duplicate rows.
+- Added ``scripts/expanse_esmfold_prediction_smoke.sbatch`` so the target GPU
+  check can generate its own two-sequence input, run the production predictor
+  with V100 validation settings, and independently audit a job-specific test
+  run root.
+- Added a barrier-synchronized two-runner race test against one shared
+  20-sequence backlog. Both jobs completed disjoint claims, and ledger counts,
+  both per-job shard audits, and the final run audit were clean.
+- Ran the Zarr probe script in the pinned environment on a local 50-structure,
+  32-residue shard. Write and reopen/read both passed; the read verified
+  float32 coordinates and selected rows 0, 25, and 49. This checks the probe
+  implementation locally, not Expanse filesystem behavior.
+- All seven Expanse wrapper scripts pass ``bash -n`` on the current checkout.
+- Updated the filesystem-probe guide to distinguish its intentionally simple
+  stale-lock behavior from the implemented production ledger recovery policy,
+  and linked operators to the production recovery instructions.
+- Added a CPU-only Expanse sequence-profile wrapper so the full input scan can
+  run as a single-node Slurm job without reserving a GPU. The wrapper requests
+  four CPUs and 16 GB in ``shared`` and writes the profiler JSON to its Slurm
+  output file.
+- Added ``--constraint="lustre"`` to the Expanse wrappers that read or write
+  shared input, probe, or prediction paths. SDSC's current Expanse filesystem
+  guidance says to request this feature for jobs that need Lustre; the Zarr
+  and profiler instructions now include user/group quota checks and preserve
+  the relevant inode-limit evidence.
+- Added Lustre filesystem-type preflight checks to the profiler, prediction,
+  smoke, Zarr, and filesystem-claim wrappers. They fail early when the input,
+  run root, or probe root is on home/NFS storage, so a pass on the wrong
+  filesystem cannot count as Lustre validation. Successful Slurm logs print
+  the checked path and filesystem type for deployment evidence.
+- Added a CPU-only Lustre quota wrapper that records user and optional group
+  byte/inode limits to a Slurm output file, with the same path-class preflight.
+- Added the quota-wrapper command to the storage runbook and records its
+  ``lustre-quota-<job-id>.out`` artifact in the acceptance evidence checklist.
+- Replaced the remaining ``/data`` and generic ``/shared/project`` runbook
+  examples with the Expanse project Lustre path pattern and the wrapper's
+  configured account, ``utk154``. Confirm directory access and quota before
+  using the examples.
+- Full pinned-environment suite passes (136 passed, 1 optional
+  real ESMFold test skipped by default), and explicitly enabled real tests both
+  pass. Strict Sphinx HTML build, Python compilation, Slurm shell syntax, and
+  ``git diff --check`` also pass.
+- Added ``tests/__init__.py`` after the clean full-suite invocation exposed
+  that an unrelated installed ``tests`` package shadowed this checkout's
+  fixture imports; this makes test collection stable in the pinned environment.
+- Environment evidence: the pre-existing ``protein_scramble`` environment has
+  PyTorch 2.8.0 with CUDA unavailable and Transformers 5.8.0. An isolated
+  environment from ``environment.yml`` has the exact pinned versions and CUDA
+  enabled on both local A6000s. This host still has no ``sbatch`` or
+  ``squeue`` commands, so Expanse V100 behavior and target scheduler/filesystem
+  semantics remain unverified.
+- Remaining Phase 10 work: run the sequence profiler against the stable
+  dataset, record its length distribution and production quotas, validate Zarr
+  chunk/file behavior on the target shared filesystem, and submit the pinned
+  ESMFold prediction smoke wrapper on Expanse. These
+  deployment checks remain acceptance gaps, so Phase 10 is not complete.

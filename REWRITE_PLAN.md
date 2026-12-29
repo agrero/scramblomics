@@ -239,10 +239,11 @@ The first store should support:
 
 - Structure and sequence identifiers
 - Variable-length structures through offsets and counts
-- Backbone coordinates for `N`, `CA`, `C`, and `O`
-- Optional full-atom coordinates in a separate dataset
+- All valid full-atom coordinates with atom and residue identities
+- Derived backbone coordinates for `N`, `CA`, `C`, and `O`
 - Atom and residue metadata
-- Coordinate masks
+- ESMFold atom existence masks applied during conversion so padded slots are
+  not stored as atoms; retained atom names provide the packed-coordinate map
 - pLDDT, pTM, model version, and prediction metadata
 - Chunked reads and batch iteration
 - Lossless coordinate storage; lossy protein-specific compression is deferred
